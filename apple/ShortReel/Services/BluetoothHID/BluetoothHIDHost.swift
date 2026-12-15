@@ -18,6 +18,24 @@ final class BluetoothHIDHost: DeviceHost {
     private var identifiersByAddress: [String: String] = [:]
     private var addressesByIdentifier: [String: String] = [:]
     private var liveAddresses: Set<String> = []
+    private var connectionIDs: [String: UUID] = [:]
+    @TaskLocal private static var expectedConnection: UUID?
+    @TaskLocal private static var isFastInteractive = false
+
+    func connectionID(for device: DeviceDescriptor) -> UUID? {
+        guard let address = normalizedAddress(for: device), liveAddresses.contains(address),
+              addressesByIdentifier[device.identifier] == address else { return nil }
+        return connectionIDs[address]
+    }
+
+    func dispatch(_ action: PhonePromptAction, on device: DeviceDescriptor) async throws {
+        guard let connection = connectionID(for: device) else { throw DeviceHostError.notConnected(device.name) }
+        try await Self.$expectedConnection.withValue(connection) {
+            try await Self.$isFastInteractive.withValue(true) {
+                try await DevicePromptExecutor.dispatchInteractive(action, using: self, on: device)
+            }
+        }
+    }
 
     init() {
         let (stream, continuation) = AsyncStream<DeviceHostEvent>.makeStream()
@@ -109,42 +127,48 @@ final class BluetoothHIDHost: DeviceHost {
     func tap(_ point: NormalizedPoint, on device: DeviceDescriptor) async throws {
         try ensureConnected(device)
         try Task.checkCancellation()
+        let fast = Self.isFastInteractive
         defer { try? send(mouseReport(buttons: 0, point: point), to: device) }
         try send(mouseReport(buttons: 0, point: point), to: device)
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(fast ? 25 : 100))
         try Task.checkCancellation()
         try send(mouseReport(buttons: 1, point: point), to: device)
-        try await Task.sleep(for: .milliseconds(120))
+        try await Task.sleep(for: .milliseconds(fast ? 45 : 120))
         try send(mouseReport(buttons: 0, point: point), to: device)
     }
 
     func openAssistiveTouchMenu(on device: DeviceDescriptor) async throws {
         try ensureConnected(device)
         try Task.checkCancellation()
+        let fast = Self.isFastInteractive
         let point = NormalizedPoint(x: 0.5, y: 0.5)
         defer { try? send(mouseReport(buttons: 0, point: point), to: device) }
         try send(mouseReport(buttons: 0, point: point), to: device)
         try send(mouseReport(buttons: 0x02, point: point), to: device)
-        try await Task.sleep(for: .milliseconds(60))
+        try await Task.sleep(for: .milliseconds(fast ? 35 : 60))
         try Task.checkCancellation()
         try send(mouseReport(buttons: 0, point: point), to: device)
     }
 
-    func testPointer(on device: DeviceDescriptor) async throws {
-        try ensureConnected(device)
+    func testPointer(on device: DeviceDescriptor, targetMatches: () -> Bool) async throws {
         for point in [NormalizedPoint(x: 0.25, y: 0.25), NormalizedPoint(x: 0.75, y: 0.75), NormalizedPoint(x: 0.5, y: 0.5)] {
+            try ensureConnected(device)
+            guard targetMatches() else {
+                throw DeviceHostError.unsupportedInput("The selected phone and its connection could not be verified. Refresh screens and check the phone name.")
+            }
             try send(mouseReport(buttons: 0, point: point), to: device)
             try await Task.sleep(for: .milliseconds(500))
         }
     }
 
     func swipe(from start: NormalizedPoint, to end: NormalizedPoint, on device: DeviceDescriptor) async throws {
-        try await drag(from: start, to: end, duration: 0.3, pressDuration: 0, holdDuration: 0, on: device)
+        try await drag(from: start, to: end, duration: Self.isFastInteractive ? 0.22 : 0.3,
+                       pressDuration: 0, holdDuration: 0, on: device)
     }
 
     func doubleTap(_ point: NormalizedPoint, on device: DeviceDescriptor) async throws {
         try await tap(point, on: device)
-        try await Task.sleep(for: .milliseconds(90))
+        try await Task.sleep(for: .milliseconds(Self.isFastInteractive ? 45 : 90))
         try Task.checkCancellation()
         try await tap(point, on: device)
     }
@@ -158,7 +182,7 @@ final class BluetoothHIDHost: DeviceHost {
         }
         defer { try? send(mouseReport(buttons: 0, point: point), to: device) }
         try send(mouseReport(buttons: 0, point: point), to: device)
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(for: .milliseconds(Self.isFastInteractive ? 30 : 80))
         try Task.checkCancellation()
         try send(mouseReport(buttons: 1, point: point), to: device)
         try await Task.sleep(for: .seconds(seconds))
@@ -175,7 +199,8 @@ final class BluetoothHIDHost: DeviceHost {
             throw DeviceHostError.unsupportedInput("Invalid drag coordinates or timing.")
         }
         try await HIDPointerDrag.run(from: start, to: end, duration: duration,
-                                     pressDuration: pressDuration, holdDuration: holdDuration) { down, point in
+                                     pressDuration: pressDuration, holdDuration: holdDuration,
+                                     prePressSettle: Self.isFastInteractive ? 0.03 : 0.08) { down, point in
             try self.send(self.mouseReport(buttons: down ? 1 : 0, point: point), to: device)
         }
     }
@@ -186,6 +211,20 @@ final class BluetoothHIDHost: DeviceHost {
             throw DeviceHostError.unsupportedInput("This keyboard currently supports English letters, numbers, and punctuation. The text contains an unsupported character.")
         }
         defer { try? send(keyboardReport(modifiers: 0, keycode: 0), to: device) }
+        if Self.isFastInteractive {
+            let characters = Array(text)
+            for (index, character) in characters.enumerated() {
+                try Task.checkCancellation()
+                guard let key = HIDKeyMap.lookup(character) else { continue }
+                try send(keyboardReport(modifiers: key.shift ? 0x02 : 0, keycode: key.code), to: device)
+                try await Task.sleep(for: .milliseconds(18))
+                try send(keyboardReport(modifiers: 0, keycode: 0), to: device)
+                if index < characters.count - 1 {
+                    try await Task.sleep(for: .milliseconds(18))
+                }
+            }
+            return
+        }
         try await KeyboardTyping.run(text) { character in
             try Task.checkCancellation()
             guard let key = HIDKeyMap.lookup(character) else { return }
@@ -226,7 +265,7 @@ final class BluetoothHIDHost: DeviceHost {
         }
         defer { try? send(keyboardReport(modifiers: 0, keycode: 0), to: device) }
         try send(keyboardReport(modifiers: modifiers, keycode: code), to: device)
-        try await Task.sleep(for: .milliseconds(40))
+        try await Task.sleep(for: .milliseconds(Self.isFastInteractive ? 25 : 40))
         try send(keyboardReport(modifiers: 0, keycode: 0), to: device)
     }
 
@@ -286,7 +325,7 @@ final class BluetoothHIDHost: DeviceHost {
 
     private func peerChannelsChanged(address: String, name: String, fullyOpen: Bool) {
         if fullyOpen {
-            liveAddresses.insert(address)
+            if liveAddresses.insert(address).inserted { connectionIDs[address] = UUID() }
             let identifier: String
             if let known = resolveIdentifier(for: address) {
                 identifier = known
@@ -323,6 +362,9 @@ final class BluetoothHIDHost: DeviceHost {
 
     private func send(_ report: [UInt8], to device: DeviceDescriptor) throws {
         guard let address = addressesByIdentifier[device.identifier] ?? normalizedAddress(for: device) else {
+            throw DeviceHostError.notConnected(device.name)
+        }
+        if let expected = Self.expectedConnection, connectionID(for: device) != expected {
             throw DeviceHostError.notConnected(device.name)
         }
         do {

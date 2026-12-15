@@ -15,11 +15,11 @@ enum WarmUpFailureClassifier {
 
     static let none = SemanticIfDecision.Option(id: "none", description: "No listed problem is visible.")
     static let maximumOCRLines = 60
-    /// Dense OCR (digits, emoji) reaches Laya's 1,024-token window at about 950 UTF-8 bytes.
-    static let maximumOCRBytes = 900
+    /// Bound text context while preserving lines that support a failure condition.
+    static let maximumOCRBytes = 8_000
 
     /// Only non-terminal failure modes visible in a single frame are offered, and only when their OCR rule matches `ocrText`
-    /// and their `absentSignal` does not; terminal modes are read from banner OCR, never from Laya.
+    /// and their `absentSignal` does not; terminal modes are read from banner OCR, never from the LLM.
     static func options(step: WarmUpStepContract, ocrText: [String]? = nil, signals: Set<PhoneScreenSignal> = []) -> [SemanticIfDecision.Option] {
         [none] + step.failureModes.filter { mode in
             mode.observable && !mode.terminal && (mode.ocrRule == nil || ocrText.map(mode.ruleMatches) ?? true)
@@ -44,7 +44,7 @@ enum WarmUpFailureClassifier {
             options: options)
     }
 
-    /// Reading-order OCR within Laya's input limit, keeping the lines that matched an offered mode's rule.
+    /// Reading-order OCR within the text context budget, keeping the lines that matched an offered mode's rule.
     static func evidence(_ lines: [String], keeping keep: (String) -> Bool) -> [String] {
         var bytes = maximumOCRBytes
         var kept = Set<Int>()
@@ -58,7 +58,7 @@ enum WarmUpFailureClassifier {
 
     static func classify(frame: PhoneScreenFrame, observation: PhoneScreenObservation?, scriptIdentifier: String, platform: String,
                          step: WarmUpStepContract, playbackSummary: String?,
-                         scorer: any SemanticIfScoring) async throws -> WarmUpFailureDecision {
+                         scorer: any SemanticIfEvaluating) async throws -> WarmUpFailureDecision {
         guard step.failureModes.contains(where: \.observable) else { return unobserved(step) }
         let regions = (try? await PhoneSubmissionGuard.recognizeText(in: frame)) ?? []
         return try await classify(regions: regions, scriptIdentifier: scriptIdentifier, platform: platform,
@@ -67,7 +67,7 @@ enum WarmUpFailureClassifier {
 
     static func classify(regions: [PhoneSubmissionGuard.TextRegion], scriptIdentifier: String, platform: String,
                          step: WarmUpStepContract, playbackSummary: String?, screenState: String = "foregroundApp",
-                         scorer: any SemanticIfScoring) async throws -> WarmUpFailureDecision {
+                         scorer: any SemanticIfEvaluating) async throws -> WarmUpFailureDecision {
         let confident = regions.filter { $0.confidence >= 0.6 }
             .sorted { ($0.bounds.minY, $0.bounds.minX) < ($1.bounds.minY, $1.bounds.minX) }
         let lines = confident.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -76,45 +76,42 @@ enum WarmUpFailureClassifier {
         if let mode = step.failureModes.first(where: { $0.observable && $0.terminal && $0.ruleMatches(banner) }) {
             return WarmUpFailureDecision(stepID: step.id, failureModeID: mode.id, uncertain: false, terminal: true,
                 detection: mode.detection, recovery: mode.recovery,
-                evidence: "Local failure-mode check: \(step.title) shows '\(mode.id)' (\(mode.detection)).",
-                probabilities: [mode.id: 1], margin: 1, threshold: SemanticIfMarginPolicy.defaultThreshold, promptHash: "")
+                evidence: "Failure-mode check: \(step.title) shows '\(mode.id)' (\(mode.detection)).",
+                promptHash: "")
         }
         let signals = PhoneScreenSignal.matching(confident.map { .init(text: $0.text, confidence: $0.confidence, bounds: $0.bounds) },
             network: WarmUpScript.Network(rawValue: platform))
         guard options(step: step, ocrText: lines, signals: signals).count > 1 else { return unobserved(step) }
         let row = row(scriptIdentifier: scriptIdentifier, platform: platform, step: step,
             screenState: screenState, playbackSummary: playbackSummary, ocrText: lines, signals: signals)
-        let result = try await scorer.score(row)
+        let result = try await scorer.evaluate(row)
         switch result.decision {
         case .option("none"):
             return WarmUpFailureDecision(stepID: step.id, failureModeID: nil, uncertain: false,
                 terminal: false, detection: "", recovery: "",
-                evidence: "Local failure-mode check: no \(step.title) failure mode is visible on the current frame.",
-                probabilities: result.probabilities, margin: result.margin,
-                threshold: result.threshold, promptHash: result.score.promptHash)
+                evidence: "Failure-mode check: no \(step.title) failure mode is visible on the current frame.",
+                promptHash: result.promptHash)
         case .uncertain:
             return WarmUpFailureDecision(stepID: step.id, failureModeID: nil, uncertain: true,
                 terminal: false, detection: "", recovery: "",
-                evidence: "Local failure-mode check for \(step.title) was too close to call; no input is authorized.",
-                probabilities: result.probabilities, margin: result.margin,
-                threshold: result.threshold, promptHash: result.score.promptHash)
+                evidence: "Failure-mode check for \(step.title) was uncertain; no input is authorized.",
+                promptHash: result.promptHash)
         case .option(let id):
             guard let mode = step.failureModes.first(where: { $0.id == id }), row.options.contains(where: { $0.id == id }) else {
                 throw ClassifierError.unknownOption(id)
             }
             return WarmUpFailureDecision(stepID: step.id, failureModeID: id, uncertain: false,
                 terminal: mode.terminal && mode.ruleMatches(lines), detection: mode.detection, recovery: mode.recovery,
-                evidence: "Local failure-mode check: \(step.title) shows '\(id)' (\(mode.detection)).",
-                probabilities: result.probabilities, margin: result.margin,
-                threshold: result.threshold, promptHash: result.score.promptHash)
+                evidence: "Failure-mode check: \(step.title) shows '\(id)' (\(mode.detection)).",
+                promptHash: result.promptHash)
         }
     }
 
-    /// No observable mode applies to this frame, so Laya is not asked.
+    /// No observable mode applies to this frame, so the LLM is not asked.
     static func unobserved(_ step: WarmUpStepContract) -> WarmUpFailureDecision {
         WarmUpFailureDecision(stepID: step.id, failureModeID: nil, uncertain: false, terminal: false, detection: "", recovery: "",
-            evidence: "Local failure-mode check: no observable \(step.title) failure mode applies to the current frame.",
-            probabilities: ["none": 1], margin: 1, threshold: SemanticIfMarginPolicy.defaultThreshold, promptHash: "")
+            evidence: "Failure-mode check: no observable \(step.title) failure mode applies to the current frame.",
+            promptHash: "")
     }
 }
 

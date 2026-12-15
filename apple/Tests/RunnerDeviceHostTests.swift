@@ -9,6 +9,13 @@ enum RunnerDeviceHostTests {
         try await tapMapsToRunnerPoint(device)
         try await swipeMapsToDefaultDrag(device)
         try await typingPreservesLiteralText(device)
+        let fast = MockRunner()
+        let interactive = RunnerDeviceHost(runner: fast, batchText: true)
+        let singleLine = "  Keep CASE; then punctuation & spaces!  "
+        try await interactive.type(singleLine, on: device)
+        precondition(fast.types.map(\.text) == [singleLine], "Agent text needs one exact runner request")
+        try await interactive.type("a\nb", on: device)
+        precondition(fast.types.dropFirst().allSatisfy { $0.text.count == 1 }, "Line breaks must not be batched")
         try await homeKeyMapsToHomeButton(device)
         try await keyboardKeysMapToRunner(device)
         try await assistiveTouchMenuThrowsUnsupported(device)

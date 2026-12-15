@@ -83,7 +83,7 @@ final class WarmUpAgent {
         while !Task.isCancelled {
             guard let persona = fetchPersona(personaID) else { break }
 
-            let plan = nextInteraction(for: persona)
+            guard let plan = nextInteraction(for: persona) else { break }
             let event = TimelineEvent(
                 kind: plan.kind,
                 detail: "Planning: \(plan.kind.label.lowercased()) on \(plan.platform.displayName)",
@@ -114,7 +114,7 @@ final class WarmUpAgent {
             let action = DeviceAction(
                 kind: plan.kind,
                 platform: plan.platform,
-                personaHandle: persona.handle,
+                personaHandle: plan.handle,
                 keyword: plan.keyword
             )
             do {
@@ -141,15 +141,22 @@ final class WarmUpAgent {
     private struct PlannedInteraction {
         var kind: InteractionKind
         var platform: Platform
+        var handle: String
         var keyword: String
     }
 
-    private func nextInteraction(for persona: Persona) -> PlannedInteraction {
+    private func nextInteraction(for persona: Persona) -> PlannedInteraction? {
+        // The simulator needs an unambiguous configured account. Creating
+        // a general-purpose persona alone must not select a social network.
+        let plans = (try? context.fetch(FetchDescriptor<WarmUpPlan>()))?.filter { $0.persona == persona } ?? []
+        let accounts = Platform.allCases.flatMap { platform in
+            WarmUpPlan.handles(in: plans, for: persona, platform: platform).map { (platform, $0) }
+        }
+        guard accounts.count == 1, let (platform, handle) = accounts.first else { return nil }
         let kind = weightedKind(for: persona.narrative)
-        let platform = persona.network
         let keywords = Self.keywords(in: persona.narrative)
         let keyword = keywords.randomElement() ?? "explore"
-        return PlannedInteraction(kind: kind, platform: platform, keyword: keyword)
+        return PlannedInteraction(kind: kind, platform: platform, handle: handle, keyword: keyword)
     }
 
     private func weightedKind(for narrative: String) -> InteractionKind {

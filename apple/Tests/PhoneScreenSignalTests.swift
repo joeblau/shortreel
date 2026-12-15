@@ -46,10 +46,30 @@ enum PhoneScreenSignalTests {
             }
         }
         try liveTikTokProfile()
+        try instagramSearchLayouts()
         try iconOnlyTabBars()
         try appNames()
         try itemIdentity()
         print("Screen signal tests passed (\(checked) OCR screens across 4 networks, live TikTok profile, app names, item identity)")
+    }
+
+    static func instagramSearchLayouts() throws {
+        func regions(_ rows: [(String, Double)]) -> [PhonePlaybackTracker.TextRegion] {
+            rows.map { .init(text: $0.0, confidence: 0.99, bounds: CGRect(x: 0.1, y: $0.1, width: 0.3, height: 0.016)) }
+        }
+        let explore = regions([("9:41", 0.02), ("Search with Meta AI", 0.066), ("For you", 0.14)])
+        try expect(!PhoneScreenSignal.searchFieldText.matches(explore, network: .instagram)
+            && !PhoneScreenSignal.resultsTabs.matches(explore, network: .instagram),
+            "Instagram's new search placeholder was treated as a query or results")
+        let results = regions([("latte art", 0.066), ("For you", 0.118), ("Profiles", 0.118), ("Audio", 0.118), ("Tags", 0.118)])
+        try expect(PhoneScreenSignal.resultsTabs.matches(results, network: .instagram)
+            && !PhoneScreenSignal.reelsResultsTab.matches(results, network: .instagram),
+            "Instagram's Profiles results required a missing Reels tab")
+        try expect(PhoneScreenSignal.resultsTabs.matches(regions([("For you", 0.118), ("Profiles", 0.118)]), network: .instagram),
+            "Profiles was not recognized as an Instagram results tab")
+        try expect(PhoneScreenSignal.reelsResultsTab.matches(results + regions([("Reels", 0.118)]), network: .instagram)
+            && !PhoneScreenSignal.reelsResultsTab.matches(results + regions([("Reels", 0.8)]), network: .instagram),
+            "A Reels label outside the results tabs was treated as a tappable results tab")
     }
 
     static func liveTikTokProfile() throws {

@@ -122,7 +122,7 @@ enum WarmUpPlaybook {
         case .tikTok:
             "Tap the Profile tab at the bottom right. The @username appears under the display name at the top of the profile."
         case .instagram:
-            "Tap the profile avatar tab at the bottom right. The username appears at the top of the profile page."
+            "Tap the profile avatar tab at the bottom right. If the header username is truncated, open its dropdown and read the full username on the selected account row, then close the dropdown without switching accounts."
         case .x:
             "Tap the account avatar at the top left to open the side menu. The display name and @handle appear at the top of the menu."
         case .youtube:
@@ -163,7 +163,7 @@ struct WarmUpConfiguration: Sendable {
 
     var scriptBrief: String {
         """
-        Persona: \(trim(profileName)) (@\(normalizedHandle)). \(trim(profileNarrative))
+        Persona: \(singleLine(profileName)) (@\(normalizedHandle)). \(singleLine(profileNarrative))
         Platform: \(platform.displayName)
         Account check: \(WarmUpPlaybook.accountLocation(for: platform)) Verify exactly @\(normalizedHandle), ignoring case. Stop on missing/mismatched handle or sign-in. Never sign in, sign out, switch accounts, or enter credentials.
         Niche: \(trim(niche)). Phase: \(phase.title). Activity: \(activity.title) only. Limit: \(sessionMinutes) minutes, \(activity == .watch ? itemsToView : 1) items. \(engagementRule)
@@ -207,7 +207,7 @@ struct WarmUpConfiguration: Sendable {
     var brief: String {
         let plan = phase
         var lines: [String] = [
-            "Persona: \(trim(profileName)) (@\(normalizedHandle)). \(trim(profileNarrative))",
+            "Persona: \(singleLine(profileName)) (@\(normalizedHandle)). \(singleLine(profileNarrative))",
             "Platform: \(platform.displayName)",
             trim(accountCheck),
             "Warm-up phase: \(plan.title) of a new account. Niche: \(trim(niche)). Stay on content in this niche so the algorithm learns it.",
@@ -236,8 +236,11 @@ struct WarmUpConfiguration: Sendable {
     }
 
     var validationMessage: String? {
-        if !hasProfile { return "Choose an agent profile." }
-        if !hasHandle { return "Add the persona’s handle so the signed-in account can be verified." }
+        if !hasProfile { return "Choose a persona." }
+        if !hasHandle { return "Enter the \(platform.displayName) account handle for this task." }
+        guard normalizedHandle.range(of: #"^[a-zA-Z0-9_.]{1,40}$"#, options: .regularExpression) != nil else {
+            return "Enter a handle with up to 40 letters, numbers, periods or underscores."
+        }
         if !(5...60).contains(sessionMinutes) || !(3...50).contains(itemsToView) {
             return "Choose 5–60 minutes and 3–50 items."
         }
@@ -259,6 +262,11 @@ struct WarmUpConfiguration: Sendable {
             return "Shorten the warm-up details before running."
         }
         return nil
+    }
+
+    // A multiline profile must not create a second account-check line.
+    private func singleLine(_ value: String) -> String {
+        value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private func trim(_ value: String) -> String {

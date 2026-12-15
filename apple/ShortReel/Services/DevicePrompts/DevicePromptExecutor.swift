@@ -15,6 +15,15 @@ enum DevicePromptExecutor {
         }
     }
 
+    /// The interactive loop waits for fresh display samples after this call
+    /// and verifies the effect on the next turn. Never retry here.
+    static func dispatchInteractive(_ action: PhonePromptAction, using host: any DeviceHost,
+                                    on device: DeviceDescriptor) async throws {
+        try Task.checkCancellation()
+        try DevicePromptPlanner.validate(.init(actions: [action]))
+        try await execute(action, using: host, on: device, settle: false)
+    }
+
     private static func verify(check: DevicePromptCheck, retry: () async throws -> Void) async throws {
         if await check().isResolved { return }
         if await check().isResolved { return }
@@ -25,7 +34,7 @@ enum DevicePromptExecutor {
         }
     }
 
-    private static func execute(_ action: PhonePromptAction, using host: any DeviceHost, on device: DeviceDescriptor) async throws {
+    private static func execute(_ action: PhonePromptAction, using host: any DeviceHost, on device: DeviceDescriptor, settle: Bool = true) async throws {
         switch action {
         case .home:
             try await host.pressKey(.home, on: device)
@@ -84,12 +93,12 @@ enum DevicePromptExecutor {
             case .redo: deviceKey = .redo
             case .appSwitcher:
                 try await host.openAppSwitcher(on: device)
-                try await Task.sleep(for: .milliseconds(400))
+                if settle { try await Task.sleep(for: .milliseconds(400)) }
                 return
             }
             try await host.pressKey(deviceKey, on: device)
         }
-        try await Task.sleep(for: .milliseconds(400))
+        if settle { try await Task.sleep(for: .milliseconds(400)) }
     }
 }
 

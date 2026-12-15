@@ -172,6 +172,8 @@ typedef struct {
         }
         sessionStarted = YES;
         snapshot.trusted = YES;
+        // Read the current name in the same trusted session as the Bluetooth address.
+        snapshot.name = [self stringForDevice:device key:@"DeviceName"] ?: snapshot.name;
         snapshot.bluetoothAddress = [self stringForDevice:device key:@"BluetoothAddress"];
         snapshot.assistiveTouchEnabled = [self booleanForDevice:device domain:@"com.apple.Accessibility" key:@"AssistiveTouchEnabledByiTunes"];
         if (prepare && !snapshot.assistiveTouchEnabled.boolValue) {

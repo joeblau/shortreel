@@ -4,6 +4,9 @@ import SwiftData
 @Model
 final class WarmUpPlan {
     var platform: Platform
+    /// Scoped to this persona and platform. Older plans inherit their
+    /// matching legacy account until a handle is saved on the plan.
+    var accountHandle: String?
     var niche: String
     var startDate: Date
     var lastSessionMinutes: Int
@@ -26,6 +29,27 @@ final class WarmUpPlan {
         self.lastSessionMinutes = lastSessionMinutes
         self.lastItemsToView = lastItemsToView
         self.persona = persona
+    }
+
+    static func handles(in plans: [WarmUpPlan], for persona: Persona, platform: Platform) -> [String] {
+        var handles = plans.filter { $0.persona == persona && $0.platform == platform }.compactMap(\.accountHandle)
+        if let previous = persona.previousHandle(for: platform) { handles.append(previous) }
+        var seen = Set<String>()
+        return handles.map(normalize).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.sorted()
+    }
+
+    static func matching(in plans: [WarmUpPlan], for persona: Persona, platform: Platform, handle: String) -> WarmUpPlan? {
+        let expected = normalize(handle).lowercased()
+        guard !expected.isEmpty else { return nil }
+        return plans.first { plan in
+            guard plan.persona == persona, plan.platform == platform,
+                  let account = plan.accountHandle ?? persona.previousHandle(for: platform) else { return false }
+            return normalize(account).lowercased() == expected
+        }
+    }
+
+    private static func normalize(_ handle: String) -> String {
+        String(handle.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "@" }))
     }
 
     var dayIndex: Int {

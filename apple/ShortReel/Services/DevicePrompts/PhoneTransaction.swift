@@ -88,6 +88,8 @@ struct PhoneTransactionPlan: Codable, Equatable, Sendable {
         var accountGate: Bool? = nil
         var check: Check? = nil
         var app: String? = nil
+        /// This state deliberately inspects or closes Instagram's username dropdown; generic popup dismissal must not intercept it.
+        var accountPicker: Bool? = nil
     }
     struct Phase: Codable, Equatable, Sendable {
         let id: String
@@ -124,10 +126,13 @@ struct PhoneTransactionPlan: Codable, Equatable, Sendable {
                 // Only a built-in request (no script) may watch playback without a templated watch query.
                 if let check = state.check, watchQuery == nil, check != .playback || script != nil { throw PhoneTransactionError.invalidPlan }
                 guard state.requiredScreens?.isEmpty != true else { throw PhoneTransactionError.invalidPlan }
+                if state.accountPicker == true {
+                    guard phase.id == "account", script == nil || script?.network == .instagram else { throw PhoneTransactionError.invalidPlan }
+                }
                 if state.accountGate == true {
                     guard phase.id == "account", Set(state.branches.map(\.id)) == ["matches", "unreadable"],
                           state.branches.allSatisfy({ $0.command == nil }),
-                          state.requiredScreens == [.foregroundApp] else { throw PhoneTransactionError.invalidPlan }
+                          state.requiredScreens == (state.accountPicker == true ? [.foregroundApp, .dialog] : [.foregroundApp]) else { throw PhoneTransactionError.invalidPlan }
                 }
                 guard name(state.id), (1...60).contains(state.maximumVisits), (1...6).contains(state.branches.count),
                       state.question == nil || (1...256).contains(state.question!.count),
@@ -172,8 +177,14 @@ struct PhoneTransactionCheckpoint: Codable, Equatable, Sendable {
     let status: Status
     let input: String?
     let visits: [String: Int]
-    /// A wait sends no input, so verifying one leaves nothing on the phone to review.
-    var requiresReview: Bool { status == .dispatching || (status == .verifying && input != nil) }
+    /// Button 2 only requests the AssistiveTouch menu or Home. Its failure
+    /// ends this navigation attempt, without creating a submission hold.
+    var isMenuRequest: Bool {
+        phase == "interactive" && input == PhonePromptAction.press(.assistiveTouch).modelInputDescription
+    }
+    var requiresReview: Bool {
+        !isMenuRequest && (status == .dispatching || (status == .verifying && input != nil))
+    }
 }
 
 enum PhoneTransactionError: LocalizedError {
@@ -183,23 +194,30 @@ enum PhoneTransactionError: LocalizedError {
         case .invalidPlan: "The workflow definition or transition is invalid. Execution stopped."
         case .invalidLocation: "The workflow's exact input could not be located. No substitute input was sent."
         case .uncertain: "The current workflow condition could not be verified. Check the phone before continuing."
-        case .unavailable: "This workflow requires Laya classification and a saved transaction plan."
+        case .unavailable: "This workflow requires an LLM decision provider and a saved transaction plan."
         }
     }
 }
 
-struct PhoneTransactionQuestion: Encodable, Sendable {
-    struct Option: Encodable, Sendable { let id: String; let description: String }
+struct PhoneTransactionQuestion: Codable, Equatable, Sendable {
+    struct Option: Codable, Equatable, Sendable { let id: String; let description: String }
     let id: String
-    let evidence: String
-    let options: [Option]
+    var evidence: String
+    var options: [Option]
     var question = "Which condition is clearly supported by the current screen evidence?"
+    /// Ground these permitted inputs while answering the question on the same screenshot.
+    var inputs: [String: PhoneTransactionPlan.Command]? = nil
+    /// Verify typing by transcribing the actual field, independent of OCR geometry.
+    var expectedText: String? = nil
 }
 
-struct PhoneTransactionAnswer: Sendable {
+struct PhoneTransactionAnswer: Codable, Equatable, Sendable {
     let selected: String?
+    var evidence: String = ""
     var probabilities: [String: Double]? = nil
     var margin: Double? = nil
+    var input: PhoneGroundedInput? = nil
+    var textReadback: String? = nil
 }
 
 enum PhoneTransactionCompiler {
@@ -209,11 +227,9 @@ enum PhoneTransactionCompiler {
         branch conditions (max 220 characters each). Each state has a specific classification question,
         such as "Is the TikTok app icon visible?", with concise answer conditions. Name branches after
         observed facts or yes/no, not future commands: branch IDs are also read by the classifier.
-        Use concrete visible facts, never instructions as conditions. The classifier matches words, not
-        meaning: write each condition as one short positive statement of what IS visible (at most 15 words).
-        Never use negation or exclusion in conditions (no, not, neither, nor, without, unless, except, absent,
-        missing, none); describe the other screen instead. Competing conditions in one state must not share
-        their main nouns. Branch IDs must be UNIQUE within
+        Use concise, mutually exclusive conditions grounded in visible facts, never instructions.
+        The vision LLM evaluates each condition against the screenshot, including negation and absence
+        when these can actually be established visually. Keep branch IDs UNIQUE within
         each state. Combine multiple surfaces for the same failure ID into one condition and route to a
         separate recovery state to distinguish those surfaces; never repeat the failure ID in one state.
         A branch may perform ONE fixed command, then its expected visible postcondition must be verified
@@ -418,18 +434,10 @@ extension PhoneTransactionCompiler {
         return plan
     }
 
-    /// Conditions an LLM wrote with negation, which the lexical classifier reads as their opposite.
-    static func negatedConditions(_ plan: PhoneTransactionPlan) -> [String] {
-        plan.phases.flatMap { phase in phase.states.flatMap { state in state.branches.compactMap { branch in
-            branch.condition.range(of: #"(?i)\b(no|not|neither|nor|without|unless|except|absent|missing|none)\b|n't\b"#,
-                options: .regularExpression) == nil ? nil : "\(phase.id).\(state.id).\(branch.id): \(branch.condition)"
-        } } }
-    }
-
     static let dismissTarget = "The Not now, Don't Allow, Ask App Not to Track, Maybe later, No thanks, Skip, Close, Dismiss, or Got it button; never Allow"
     static let interruptTarget = "The close (X), Not now, Don't Allow, Ask App Not to Track, Maybe later, No thanks, Skip, Cancel, Dismiss, or Got it control of the sheet, popup, or alert covering the app; never Allow, OK, Save, Continue, Turn on, a toggle or switch, a link, or anything behind it"
 
-    /// Icon presence and the Spotlight result come from exact app names, never Laya: "TikTok Studio" is not TikTok and "X" is always searched.
+    /// Icon presence and the Spotlight result require an exact app name: "TikTok Studio" is not TikTok and "X" is always searched.
     static func launchStates(app: String, opened next: String) -> [PhoneTransactionPlan.State] {
         typealias Branch = PhoneTransactionPlan.Branch
         func command(_ kind: PhoneTransactionPlan.Command.Kind, _ value: String = "") -> PhoneTransactionPlan.Command {
@@ -446,25 +454,32 @@ extension PhoneTransactionCompiler {
             .init(id: "present", condition: "\(app) icon present", command: launch, expected: opened, next: next,
                 expectedScreen: arrived, requiredScreens: [.home], named: true), search] : [search]
         let leave = "The Home Screen and Dock are visible."
-        // An already open app is used as is, like a person would; only another app or the App Switcher goes Home first.
+        let menu = "The AssistiveTouch menu with its Home control is visible."
+        // A Home gesture is unreliable over nested app pages. Open the system menu and locate Home on a fresh frame.
         let opening: [Branch] = app.count > 1 ? [
             .init(id: "opened", condition: opened, command: nil, expected: "", next: next, requiredScreens: [.foregroundApp], named: true),
-            .init(id: "app", condition: "Another app is open.", command: command(.home), expected: leave,
-                next: "launcher", expectedScreen: .home, requiredScreens: [.foregroundApp], named: false)] : [
-            .init(id: "app", condition: "An app is open.", command: command(.home), expected: leave,
-                next: "launcher", expectedScreen: .home, requiredScreens: [.foregroundApp])]
+            .init(id: "app", condition: "Another app or the App Switcher is open.", command: command(.press, "assistiveTouch"), expected: menu,
+                next: "homeMenu", expectedScreen: .assistiveTouch, requiredScreens: [.foregroundApp, .appSwitcher], named: false)] : [
+            .init(id: "app", condition: "An app or the App Switcher is open.", command: command(.press, "assistiveTouch"), expected: menu,
+                next: "homeMenu", expectedScreen: .assistiveTouch, requiredScreens: [.foregroundApp, .appSwitcher])]
         return [
             .init(id: "start", maximumVisits: 3, branches: [
                 .init(id: "home", condition: "The iPhone Home Screen is visible.", command: nil, expected: "", next: "launcher", requiredScreens: [.home])]
                 + opening + [
-                .init(id: "switcher", condition: "The App Switcher is open.", command: command(.home), expected: leave,
-                    next: "launcher", expectedScreen: .home, requiredScreens: [.appSwitcher]),
+                .init(id: "menu", condition: "The AssistiveTouch menu is open.", command: nil, expected: "",
+                    next: "homeMenu", requiredScreens: [.assistiveTouch]),
                 .init(id: "alert", condition: "An alert with Not now or Don't Allow buttons.",
                     command: command(.tap, dismissTarget),
                     expected: "The app or Home Screen is visible.", next: "start", requiredScreens: [.dialog], signal: .dismissControl),
                 .init(id: "blocked", condition: "A passcode keypad, lock screen, or system authentication prompt is visible.", command: nil,
                     expected: "", next: "$stop", requiredScreens: [.unknown, .dialog], signal: .passcode)],
                 question: "Which screen is visible on the iPhone?", app: app.count > 1 ? app : nil),
+            .init(id: "homeMenu", maximumVisits: 3, branches: [
+                .init(id: "home", condition: "The Home Screen and Dock are visible.", command: nil, expected: "", next: "launcher", requiredScreens: [.home]),
+                .init(id: "menu", condition: "The AssistiveTouch menu has a visible Home control.",
+                    command: command(.tap, "The Home control inside the open AssistiveTouch menu; never an app's Home tab or the floating menu button"),
+                    expected: leave, next: "launcher", expectedScreen: .home, requiredScreens: [.assistiveTouch])],
+                question: "Is the AssistiveTouch menu's Home control visible, or is the Home Screen already visible?", requiredScreens: [.assistiveTouch, .home]),
             .init(id: "launcher", maximumVisits: 3, branches: launcher,
                 question: "Is the \(app) app icon visible on the Home Screen or in its Dock?", requiredScreens: [.home], app: app),
             .init(id: "query", maximumVisits: 3, branches: [
@@ -507,13 +522,13 @@ extension PhoneTransactionCompiler {
         case .instagram:
             tabs = .init(id: "tabs", condition: "A feed, profile, or Reels screen with bottom tab icons.",
                 command: tap("The Instagram profile avatar tab at the bottom right"),
-                expected: "A profile page with Edit profile and Share profile buttons.", next: "verifyAccount",
+                expected: "A profile page with Edit profile and Share profile buttons.", next: "profileName",
                 expectedScreen: .foregroundApp, requiredScreens: [.foregroundApp], absentSignal: .ownProfile, expectedSignal: .ownProfile)
             own = .init(id: "profile", condition: "A profile page with Edit profile and Share profile buttons.",
-                command: nil, expected: "", next: "verifyAccount", requiredScreens: [.foregroundApp], signal: .ownProfile)
-            back = .init(id: "back", condition: "A page opened from search, with a back arrow.", command: tap("The back arrow at the top left of Instagram"),
+                command: nil, expected: "", next: "profileName", requiredScreens: [.foregroundApp], signal: .ownProfile)
+            back = .init(id: "back", condition: "A nested Instagram page with a back arrow and no bottom navigation tabs, including a Reel, search results, or a Meta AI conversation.", command: tap("The visible back arrow at the top left of Instagram's current page; leave the nested page to reach the profile tab"),
                 expected: "Another Instagram page is visible.", next: "profile", expectedScreen: .foregroundApp,
-                requiredScreens: [.foregroundApp], absentSignal: .ownProfile, video: true)
+                requiredScreens: [.foregroundApp], absentSignal: .ownProfile)
         case .x:
             tabs = .init(id: "avatar", condition: "A timeline or Explore page with a round avatar at the top left.",
                 command: tap("The signed-in X account avatar at the top left that opens the account side menu"),
@@ -541,8 +556,34 @@ extension PhoneTransactionCompiler {
             .init(id: "matches", condition: "The local account check confirms the exact required handle.", command: nil, expected: "", next: "$done"),
             .init(id: "unreadable", condition: "The account handle is not yet readable.", command: nil, expected: "", next: "profile")
         ], question: "Read the profile header and its exact @handle.", requiredScreens: [.foregroundApp], accountGate: true)
+        let dropdown: [PhoneTransactionPlan.State] = script.network == .instagram ? [
+            .init(id: "profileName", maximumVisits: 3, branches: [
+                .init(id: "readable", condition: "The own profile header shows the complete username without clipping or an ellipsis; the account dropdown is closed.",
+                    command: nil, expected: "", next: "verifyAccount", requiredScreens: [.foregroundApp], signal: .ownProfile),
+                .init(id: "clipped", condition: "The own profile header username is truncated, obscured, or incomplete, and its username dropdown control is visible.",
+                    command: tap("The username and downward chevron at the top of the Instagram profile; open its dropdown to read the full current username, never select another account"),
+                    expected: "Instagram's username dropdown is open, showing account rows and a selected-account indicator.", next: "verifyDropdown", requiredScreens: [.foregroundApp], signal: .ownProfile),
+                .init(id: "picker", condition: "Instagram's username dropdown is open with account rows and a selected-account indicator.",
+                    command: nil, expected: "", next: "verifyDropdown", requiredScreens: [.foregroundApp, .dialog])
+            ], question: "Is the profile username fully readable, truncated beside a dropdown, or already expanded in the account dropdown?",
+                requiredScreens: [.foregroundApp, .dialog], accountPicker: true),
+            .init(id: "verifyDropdown", maximumVisits: 3, branches: [
+                .init(id: "matches", condition: "The selected account's complete username matches the required handle.", command: nil, expected: "", next: "closeDropdown"),
+                .init(id: "unreadable", condition: "The selected account's complete username cannot yet be verified.", command: nil, expected: "", next: "verifyDropdown")
+            ], question: "Read the full username of the selected account in the dropdown, never an unselected account.",
+                requiredScreens: [.foregroundApp, .dialog], accountGate: true, accountPicker: true),
+            .init(id: "closeDropdown", maximumVisits: 3, branches: [
+                .init(id: "open", condition: "The username dropdown is still open over the profile.",
+                    command: tap("The dropdown's close control or empty dimmed backdrop outside the account sheet; never tap an account row, Add account, Log in, or Log out"),
+                    expected: "The account dropdown is closed and the same Instagram profile with Edit profile and Share profile is visible.", next: "$done",
+                    expectedScreen: .foregroundApp, requiredScreens: [.foregroundApp, .dialog], expectedSignal: .ownProfile),
+                .init(id: "closed", condition: "The account dropdown is closed and the same own profile with Edit profile and Share profile is visible.",
+                    command: nil, expected: "", next: "$done", requiredScreens: [.foregroundApp], signal: .ownProfile)
+            ], question: "Is the username dropdown still open, or has it closed back to the same profile?",
+                requiredScreens: [.foregroundApp, .dialog], accountPicker: true)
+        ] : []
         let phase = PhoneTransactionPlan.Phase(id: "account", entry: "start",
-            states: launchStates(app: app, opened: "profile") + [profile, verify])
+            states: launchStates(app: app, opened: "profile") + [profile, verify] + dropdown)
         try PhoneTransactionPlan(version: 1, phases: [phase]).validate()
         return phase
     }

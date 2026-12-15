@@ -8,9 +8,39 @@ struct PhoneScreenPhoneIdentity: Sendable, Equatable {
 }
 
 enum PhoneScreenAssociation {
+    // A card's saved name can predate a rename or a swap of two phone names.
+    // Resolve only by hardware identity. Never move a pairing to follow a name.
+    static func trustedName(for identifier: String, phones: [PhoneScreenPhoneIdentity]) -> String? {
+        guard let phone = selectedPhone(bluetoothAddress: identifier, phones: phones) else { return nil }
+        let name = phone.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    static func matchesControlTarget(identifier: String, name: String, screenPhoneID: String?,
+                                     phones: [PhoneScreenPhoneIdentity]) -> Bool {
+        let label = canonicalName(name)
+        guard !label.isEmpty else { return false }
+        guard let phone = selectedPhone(bluetoothAddress: identifier, phones: phones) else {
+            // A standalone Bluetooth pointer test is allowed without a USB preview,
+            // unless the attached phones contradict the target shown in the UI.
+            guard screenPhoneID == nil, let address = canonicalBluetoothAddress(identifier) else { return false }
+            return !phones.contains {
+                canonicalName($0.name) == label || $0.bluetoothAddress.flatMap(canonicalBluetoothAddress) == address
+            }
+        }
+        if let screenPhoneID, canonicalPhysicalDeviceID(phone.id) != canonicalPhysicalDeviceID(screenPhoneID) {
+            return false
+        }
+        return label == canonicalName(phone.name)
+    }
+
     static func selectedPhone(bluetoothAddress: String, phones: [PhoneScreenPhoneIdentity]) -> PhoneScreenPhoneIdentity? {
-        guard let address = canonicalBluetoothAddress(bluetoothAddress),
-              hasUniqueIdentities(phones.map(\.id)) else { return nil }
+        guard hasUniqueIdentities(phones.map(\.id)) else { return nil }
+        // A USB-only registration is keyed by physical ID instead of Bluetooth address.
+        if let udid = canonicalPhysicalDeviceID(bluetoothAddress) {
+            return phones.first { $0.trusted && canonicalPhysicalDeviceID($0.id) == udid }
+        }
+        guard let address = canonicalBluetoothAddress(bluetoothAddress) else { return nil }
         let matching = phones.filter { phone in
             phone.bluetoothAddress.flatMap(canonicalBluetoothAddress) == address
         }
@@ -38,6 +68,20 @@ enum PhoneScreenAssociation {
         guard namedPhones.count == 1, namedSources.count == 1, let source = namedSources.first,
               UUID(uuidString: source.deviceUniqueID.trimmingCharacters(in: .whitespacesAndNewlines)) != nil else { return nil }
         return source.id
+    }
+
+    /// Manual selection can resolve opaque screen IDs, but cannot override a known owner.
+    static func allowsSelection(_ sourceID: String, for identifier: String, phones: [PhoneScreenPhoneIdentity],
+                                sources: [PhoneScreenSource], automatic: Bool) -> Bool {
+        guard let phone = selectedPhone(bluetoothAddress: identifier, phones: phones),
+              let source = sources.first(where: { $0.id == sourceID }),
+              hasUniqueIdentities(sources.map(\.id)), hasUniqueIdentities(sources.map(\.deviceUniqueID)) else { return false }
+        if let matched = matchingSource(bluetoothAddress: identifier, phones: phones, sources: sources) {
+            return sourceID == matched
+        }
+        guard !automatic, canonicalPhysicalDeviceID(source.deviceUniqueID) == nil else { return false }
+        let name = canonicalName(source.name)
+        return name.isEmpty || name == canonicalName(phone.name) || !phones.contains { canonicalName($0.name) == name }
     }
 
     private static func canonicalBluetoothAddress(_ input: String) -> String? {

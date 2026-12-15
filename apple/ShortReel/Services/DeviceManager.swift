@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftData
 
 @Observable
@@ -13,11 +14,13 @@ final class DeviceManager {
     let phoneSetup = USBPhoneSetup()
     let phoneRunners = RunnerCoordinator()
     private(set) var connectionErrors: [String: String] = [:]
-    private(set) var controlTestStatus: String?
-    private(set) var autoLockStatus: String?
+    private(set) var controlTestStatus: [String: String] = [:]
+    private(set) var autoLockStatus: [String: String] = [:]
     private var autoLockRuns: Set<String> = []
     private(set) var activeStages: [String: String] = [:]
     private var promptSessions: [String: DevicePromptSession] = [:]
+    @ObservationIgnored private var interactionPlanners: [String: PhoneInteractionPlanner] = [:]
+    private(set) var groupRun: PhoneGroupRun?
     private var pointerTests: Set<String> = []
     @ObservationIgnored var runnerProvider: ((DeviceDescriptor) -> (any PhoneRunnerServing)?)?
     private var manualDisconnects: Set<String> = []
@@ -28,6 +31,8 @@ final class DeviceManager {
     @ObservationIgnored private var autoSetupInFlight: Set<String> = []
     @ObservationIgnored private var screenServices: [String: PhoneScreenCaptureService] = [:]
     @ObservationIgnored private var screenOwners: [String: String] = [:]
+    @ObservationIgnored private var screenPhoneIDs: [String: String] = [:]
+    @ObservationIgnored private var automaticScreens: Set<String> = []
     @ObservationIgnored private var screenConnectionAttempts: [String: UUID] = [:]
     @ObservationIgnored private var screenConnectionStops: [String: UUID] = [:]
     @ObservationIgnored private var screenRefreshTask: Task<Void, Never>?
@@ -42,62 +47,18 @@ final class DeviceManager {
             for session in promptSessions.values where session.isRunning {
                 session.cancel(because: "Stopped because the screen planner changed. Run the request again to use the selected planner.")
             }
+            for planner in interactionPlanners.values { planner.close() }
             prepareVisionProvider()
         }
     }
 
     private var visionModels = UserDefaults.standard.dictionary(forKey: PhoneVisionProvider.modelPreferenceKey) as? [String: String] ?? [:]
 
-    private(set) var semanticIfState: SemanticIfScorerState = .idle
-    @ObservationIgnored private var semanticIfScorer: (any SemanticIfScoring)?
-    @ObservationIgnored private let semanticIfBackend = SemanticIfScorerBackend.layaCoreML
-    @ObservationIgnored private var semanticIfLoadAttempt: UUID?
-    @ObservationIgnored private var semanticIfLoadTask: Task<Void, Never>?
-
-    func warmSemanticIfScorer() {
-        guard semanticIfScorer == nil, semanticIfLoadAttempt == nil else { return }
-        semanticIfState = .loading
-        let attempt = UUID()
-        semanticIfLoadAttempt = attempt
-        semanticIfLoadTask = Task { [weak self, semanticIfBackend] in
-            do {
-                let scorer = try await semanticIfBackend.makeScorer()
-                try Task.checkCancellation()
-                guard let self, self.semanticIfLoadAttempt == attempt else { return }
-                self.semanticIfScorer = scorer
-                self.semanticIfState = .ready
-                self.semanticIfLoadAttempt = nil
-                self.semanticIfLoadTask = nil
-            } catch {
-                guard let self, self.semanticIfLoadAttempt == attempt else { return }
-                self.semanticIfLoadAttempt = nil
-                self.semanticIfLoadTask = nil
-                if error is CancellationError {
-                    self.semanticIfState = .idle
-                } else {
-                    self.semanticIfState = .failed(error.localizedDescription)
-                }
-            }
+    var showChainOfThought: Bool = UserDefaults.standard.bool(forKey: PhoneThoughtBuffer.showChainOfThoughtKey) {
+        didSet {
+            guard showChainOfThought != oldValue else { return }
+            UserDefaults.standard.set(showChainOfThought, forKey: PhoneThoughtBuffer.showChainOfThoughtKey)
         }
-    }
-
-    func unloadSemanticIfScorer() {
-        semanticIfLoadTask?.cancel()
-        semanticIfLoadTask = nil
-        semanticIfLoadAttempt = nil
-        semanticIfScorer = nil
-        semanticIfState = .idle
-    }
-
-    func requiredSemanticIfScorer() async throws -> any SemanticIfScoring {
-        if let semanticIfScorer { return semanticIfScorer }
-        warmSemanticIfScorer()
-        await semanticIfLoadTask?.value
-        try Task.checkCancellation()
-        guard let semanticIfScorer else {
-            throw PhoneVisionError.unavailable("Laya Core ML must be ready before running a workflow. " + semanticIfState.menuStatus)
-        }
-        return semanticIfScorer
     }
 
     private var warmUpContractStore: WarmUpContractStore?
@@ -127,6 +88,7 @@ final class DeviceManager {
         for session in promptSessions.values where session.isRunning {
             session.cancel(because: "Stopped because the model changed. Run the request again to use the selected model.")
         }
+        for planner in interactionPlanners.values { planner.close() }
     }
 
     func prepareVisionProvider() {
@@ -144,10 +106,25 @@ final class DeviceManager {
 
     var isAnyPromptRunning: Bool { promptSessions.values.contains(where: \.isRunning) }
 
+    var groupProgress: PhoneGroupRun.Progress? { groupRun?.progress(in: promptSessions) }
+
+    func runGroup(_ prompt: String, on devices: [Device], profiles: [String: PersonaProfile]) {
+        guard groupProgress?.running ?? 0 == 0 else { return }
+        var targets: [String: DevicePromptSession] = [:]
+        for device in devices where device.isLive {
+            targets[device.identifier] = promptSession(for: device)
+        }
+        groupRun = PhoneGroupRun(prompt: prompt, targets: targets, profiles: profiles)
+    }
+
+    func stopGroup() {
+        groupRun?.stop(in: promptSessions)
+    }
+
     func activity(for device: Device) -> DeviceActivity? {
         let session = promptSession(for: device)
         if session.isRunning {
-            if let workflow = session.entries.last?.workflow { return .stage(workflow.title) }
+            if let workflow = session.activeEntry?.workflow { return .stage(workflow.title) }
             return .agent
         }
         if let stage = activeStages[device.identifier] { return .stage(stage) }
@@ -183,7 +160,6 @@ final class DeviceManager {
         self.visionProvider = UserDefaults.standard.string(forKey: PhoneVisionProvider.preferenceKey)
             .flatMap(PhoneVisionProvider.init(rawValue:)) ?? .defaultProvider
         UserDefaults.standard.set(visionProvider.rawValue, forKey: PhoneVisionProvider.preferenceKey)
-        self.semanticIfState = .idle
         observeAutomation()
     }
 
@@ -219,20 +195,17 @@ final class DeviceManager {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.phoneSetup.refresh()
+                self.refreshPhoneNames()
                 self.autoConnectUSBPhones()
                 var runnerPhones: [String: String] = [:]
+                let phones = self.screenPhoneIdentities
                 for device in self.allDevices() where device.isLive && !self.manualDisconnects.contains(device.identifier) {
-                    let matches = self.phoneSetup.phones.filter { phone in
-                        guard phone.trusted else { return false }
-                        if device.transport == .usb { return phone.id == device.identifier }
-                        guard let address = phone.bluetoothAddress else { return false }
-                        return DiscoveredBluetoothDevice.canonicalAddress(address) == DiscoveredBluetoothDevice.canonicalAddress(device.identifier)
-                    }
-                    if matches.count == 1 { runnerPhones[device.identifier] = matches[0].id }
+                    runnerPhones[device.identifier] = PhoneScreenAssociation.selectedPhone(
+                        bluetoothAddress: device.identifier, phones: phones)?.id
                 }
                 await self.phoneRunners.reconcile(runnerPhones)
                 let usbInventory = Set(self.phoneSetup.phones.map {
-                    "\($0.id)|\($0.trusted)|\($0.bluetoothAddress ?? "")"
+                    "\($0.id)|\($0.trusted)|\($0.bluetoothAddress ?? "")|\($0.name)"
                 })
                 if usbInventory != knownUSBInventory {
                     knownUSBInventory = usbInventory
@@ -248,7 +221,8 @@ final class DeviceManager {
         await usbWatchTask?.value
         usbWatchTask = nil
         for session in promptSessions.values { session.cancel(because: "ShortReel is quitting.") }
-        unloadSemanticIfScorer()
+        for planner in interactionPlanners.values { planner.close() }
+        interactionPlanners.removeAll()
         LocalUITarsServer.shared.stop()
         await phoneRunners.stopAll()
     }
@@ -328,7 +302,7 @@ final class DeviceManager {
                let existing = registered.first(where: {
                    DiscoveredBluetoothDevice.canonicalAddress($0.identifier) == DiscoveredBluetoothDevice.canonicalAddress(address)
                }) {
-                if existing.isConnected || bluetoothHost.canAutoConnect(existing.descriptor) { continue }
+                if manualDisconnects.contains(existing.identifier) || existing.isConnected || bluetoothHost.canAutoConnect(existing.descriptor) { continue }
             }
             autoSetupInFlight.insert(phone.id)
             autoSetupAttempts[phone.id] = .now
@@ -407,22 +381,53 @@ final class DeviceManager {
         }
     }
 
-    func testControl(_ device: Device) {
-        guard let host = bluetoothHost as? BluetoothHIDHost, device.transport == .bluetoothHID else { return }
+    func testControl(_ device: Device, menu: Bool = false) {
+        guard device.isLive, device.isConnected, let host = bluetoothHost as? BluetoothHIDHost,
+              device.transport == .bluetoothHID else { return }
         let descriptor = device.descriptor
-        guard !pointerTests.contains(descriptor.identifier), promptSessions[descriptor.identifier]?.isRunning != true else {
-            controlTestStatus = "Wait for the current device request to finish."
+        guard !pointerTests.contains(descriptor.identifier), !autoLockRuns.contains(descriptor.identifier),
+              promptSessions[descriptor.identifier]?.isRunning != true else {
+            controlTestStatus[descriptor.identifier] = "Wait for the current device request to finish."
             return
         }
         pointerTests.insert(descriptor.identifier)
-        controlTestStatus = "Moving the pointer on \(device.name)…"
+        controlTestStatus[descriptor.identifier] = "Checking the selected phone…"
         Task {
             defer { pointerTests.remove(descriptor.identifier) }
             do {
-                try await host.testPointer(on: descriptor)
-                controlTestStatus = "Pointer test sent to \(descriptor.name). Check that the pointer moved on the iPhone."
+                await phoneSetup.refresh()
+                refreshPhoneNames()
+                guard device.isLive, device.descriptor == descriptor else {
+                    controlTestStatus[descriptor.identifier] = "The phone’s identity changed. Check its current name and select it again."
+                    return
+                }
+                if menu {
+                    guard let screen = screenServices[descriptor.identifier], screen.isRunning,
+                          controlTargetMatches(device), device.isConnected else {
+                        throw PhoneVisionError.sourceChanged
+                    }
+                    let stream = screen.streamID
+                    let before = try await screen.capture(after: Date())
+                    guard device.descriptor == descriptor, stream == screen.streamID, controlTargetMatches(device) else {
+                        throw PhoneVisionError.sourceChanged
+                    }
+                    try await host.dispatch(.press(.assistiveTouch), on: descriptor)
+                    let after = try await screen.capture(after: Date(), settlingFrom: before)
+                    let snapshot = try await PhoneAppIntrospector.inspect(after)
+                    guard device.descriptor == descriptor, stream == screen.streamID, controlTargetMatches(device) else {
+                        throw PhoneVisionError.sourceChanged
+                    }
+                    controlTestStatus[descriptor.identifier] = PhoneNavigation.menuTestResult(snapshot)
+                    return
+                }
+                controlTestStatus[descriptor.identifier] = "Moving the pointer on \(descriptor.name)…"
+                try await host.testPointer(on: descriptor) { [weak self] in
+                    guard let self, device.isLive, device.isConnected, device.descriptor == descriptor else { return false }
+                    return self.controlTargetMatches(device)
+                }
+                controlTestStatus[descriptor.identifier] = "Sent to \(descriptor.name). Confirm the pointer moved only on that iPhone."
             } catch {
-                controlTestStatus = "Pointer test failed: \(error.localizedDescription)"
+                controlTestStatus[descriptor.identifier] = "Pointer test failed: \(error.localizedDescription)"
                 connectionErrors[descriptor.identifier] = error.localizedDescription
             }
         }
@@ -434,21 +439,21 @@ final class DeviceManager {
         guard !autoLockRuns.contains(descriptor.identifier),
               promptSessions[descriptor.identifier]?.isRunning != true,
               !pointerTests.contains(descriptor.identifier) else {
-            autoLockStatus = "Wait for the current device request to finish."
+            autoLockStatus[descriptor.identifier] = "Wait for the current device request to finish."
             return
         }
         guard device.isConnected else {
-            autoLockStatus = "Connect \(device.name) over Bluetooth first."
+            autoLockStatus[descriptor.identifier] = "Connect \(device.name) over Bluetooth first."
             return
         }
         let screen = screenCapture(for: device)
         guard screen.isRunning, let source = screen.selectedSourceID,
-              verifiedScreens[descriptor.identifier] == source else {
-            autoLockStatus = "Connect \(device.name)’s USB screen before changing Auto-Lock."
+              verifiedScreens[descriptor.identifier] == source, controlTargetMatches(device) else {
+            autoLockStatus[descriptor.identifier] = "Connect \(device.name)’s USB screen before changing Auto-Lock."
             return
         }
         autoLockRuns.insert(descriptor.identifier)
-        autoLockStatus = "Setting Auto-Lock to Never on \(device.name)…"
+        autoLockStatus[descriptor.identifier] = "Setting Auto-Lock to Never on \(device.name)…"
         let host = inputHost(for: device)
         let configurator = PhoneAutoLockConfigurator(
             openSearch: { try await host.pressKey(.search, on: descriptor) },
@@ -465,7 +470,7 @@ final class DeviceManager {
             tap: { x, y in try await host.tap(.init(x: x, y: y), on: descriptor) },
             blockedReason: { [weak self, weak device] in
                 guard let self, let device, device.isLive else { return "This device is no longer available." }
-                if !device.isConnected { return "The phone disconnected." }
+                if !device.isConnected || self.manualDisconnects.contains(descriptor.identifier) { return "The phone disconnected." }
                 if screen.selectedSourceID != source { return "The phone’s screen source changed. Reconnect its USB screen and try again." }
                 return nil
             }
@@ -474,11 +479,38 @@ final class DeviceManager {
             defer { autoLockRuns.remove(descriptor.identifier) }
             do {
                 try await configurator.disableAutoLock(sourceID: source)
-                autoLockStatus = "Auto-Lock is set to Never on \(device.name)."
+                autoLockStatus[descriptor.identifier] = "Auto-Lock is set to Never on \(device.name)."
             } catch {
-                autoLockStatus = "Couldn’t disable Auto-Lock on \(device.name): \(error.localizedDescription)"
+                autoLockStatus[descriptor.identifier] = "Couldn’t disable Auto-Lock on \(device.name): \(error.localizedDescription)"
             }
         }
+    }
+
+    private func inspectSemanticScreen(frame: PhoneScreenFrame, focus: String? = nil,
+                                       questions: [PhoneTransactionQuestion]) async throws -> PhoneScreenObservation {
+        switch visionProvider {
+        case .codex:
+            return try await CodexPhonePlanner.inspectScreen(frame: frame, model: visionModel, question: focus, questions: questions)
+        case .claude:
+            return try await ClaudePhonePlanner.inspectScreen(frame: frame, model: visionModel, question: focus, questions: questions)
+        case .uiTars, .onDevice:
+            throw PhoneVisionError.unavailable("Choose Codex or Claude for LLM workflow decisions.")
+        }
+    }
+
+    private func semanticAnswer(_ question: PhoneTransactionQuestion, frame: PhoneScreenFrame) async throws -> PhoneTransactionAnswer {
+        let observation = try await inspectSemanticScreen(frame: frame, questions: [question])
+        guard let answer = observation.semanticDecisions?.first?.answer(for: question, frameID: frame.id) else {
+            throw PhoneVisionError.invalidDecision("The model did not answer the current screen question.")
+        }
+        return answer
+    }
+
+    private func semanticEvaluator(frame: PhoneScreenFrame, observation: PhoneScreenObservation) -> PhoneSemanticEvaluator {
+        PhoneSemanticEvaluator(frame: frame, observation: observation, request: { [weak self] question, frame in
+            guard let self else { throw PhoneTransactionError.unavailable }
+            return try await self.semanticAnswer(question, frame: frame)
+        })
     }
 
     func promptSession(for device: Device) -> DevicePromptSession {
@@ -487,20 +519,21 @@ final class DeviceManager {
         let host = inputHost(for: device)
         let screen = screenCapture(for: device)
         let blockedReason: () -> String? = { [weak self] in
-            guard let self,
-                  let device = self.allDevices().first(where: { $0.isLive && $0.identifier == descriptor.identifier })
+            guard let self, device.isLive, device.identifier == descriptor.identifier
             else { return "This device is no longer available." }
+            guard !self.manualDisconnects.contains(descriptor.identifier) else { return "Reconnect this iPhone before running a request." }
             if !self.runnerActive(for: descriptor) {
                 guard device.transport == .bluetoothHID else { return self.phoneRunners.status(for: descriptor.identifier) }
                 guard device.isConnected else { return "Connect this iPhone before running a request." }
             }
             guard !self.pointerTests.contains(descriptor.identifier) else { return "Wait for the pointer test to finish, then try again." }
+            guard !self.autoLockRuns.contains(descriptor.identifier) else { return "Wait for Auto-Lock setup to finish." }
             return nil
         }
         let screenBlockedReason: () -> String? = { [weak self] in
             guard let self else { return "This device is no longer available." }
             guard screen.isRunning else { return "Connect this iPhone’s USB screen for requests that need to see the phone." }
-            guard let source = screen.selectedSourceID, self.verifiedScreens[descriptor.identifier] == source else {
+            guard self.controlTargetMatches(device) else {
                 return "Connect the USB screen belonging to this iPhone before running a request."
             }
             return nil
@@ -510,6 +543,38 @@ final class DeviceManager {
             return self.visionUnavailabilityReason ?? screenBlockedReason()
         }
         let runnerClient = runnerProvider?(descriptor)
+        // The optional runner remains available to workflows. Agent input always belongs
+        // to the paired AssistiveTouch device, even when a runner also connects.
+        let agentHost = bluetoothHost as? BluetoothHIDHost
+        let thoughtLog = PhoneThoughtBuffer()
+        let activeRunID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+        let planner = PhoneInteractionPlanner(
+            allowHome: false,
+            shouldStreamReasoning: { PhoneThoughtBuffer.isChainOfThoughtEnabled },
+            onReasoningDelta: { delta in
+                if let runID = activeRunID.withLock({ $0 }) {
+                    thoughtLog.appendReasoningDelta(delta, for: runID)
+                }
+            },
+            onReasoningEnd: {
+                if let runID = activeRunID.withLock({ $0 }) {
+                    thoughtLog.finishReasoningBlock(for: runID)
+                }
+            }
+        )
+        interactionPlanners[descriptor.identifier] = planner
+        let control = PhoneVisualRunner.Control(route: { [weak self] in
+            guard let self, device.isLive, device.identifier == descriptor.identifier,
+                  device.transport == .bluetoothHID, device.isConnected, screen.isRunning,
+                  let connection = agentHost?.connectionID(for: descriptor),
+                  let source = screen.selectedSourceID, let phone = self.screenPhoneIDs[descriptor.identifier],
+                  self.verifiedScreens[descriptor.identifier] == source,
+                  self.screenOwners[source] == descriptor.identifier else { return nil }
+            return PhoneControlRoute(deviceID: descriptor.identifier, physicalID: phone,
+                sourceID: source, stream: screen.streamID, connection: connection)
+        }, setActive: screen.setAgentActive, watch: screen.watch, unwatch: screen.unwatch,
+           targetIsCurrent: screen.targetIsCurrent, permitsMotion: screen.permitsMotion)
+        let textReader = PhoneAppIntrospector.TextReader()
         var checking: DevicePromptCheckFactory?
         if let runnerClient {
             let verifier = DevicePromptVerifier(oracle: RunnerOracle(client: runnerClient),
@@ -544,28 +609,35 @@ final class DeviceManager {
                 case .claude: return try await ClaudePhonePlanner.inspectScreen(frame: frame, model: self.visionModel)
                 case .uiTars, .onDevice: return try await UITarsPhonePlanner.inspectScreen(frame: frame)
                 }
-            }, observe: { [weak self] frame, question in
+            }, observe: { [weak self] frame, focus, questions in
                 guard let self else { throw PhoneTransactionError.unavailable }
-                switch self.visionProvider {
-                case .codex: return try await CodexPhonePlanner.inspectScreen(frame: frame, model: self.visionModel, question: question)
-                case .claude: return try await ClaudePhonePlanner.inspectScreen(frame: frame, model: self.visionModel, question: question)
-                case .uiTars, .onDevice: return try await UITarsPhonePlanner.inspectScreen(frame: frame)
+                return try await self.inspectSemanticScreen(frame: frame, focus: focus, questions: questions)
+            }, semanticQuestions: { [weak self] script, stepID in
+                if stepID == .account {
+                    return [PhoneTransactionQuestion(AccountScreenPrompt.row(platform: script.network.rawValue,
+                        ocrText: [], visualEvidence: "Identify the current account surface from the screenshot."))]
                 }
+                guard let step = self?.warmUpContracts()?.step(scriptIdentifier: script.identifier, stepID: stepID.rawValue) else { return [] }
+                let row = WarmUpFailureClassifier.row(scriptIdentifier: script.identifier, platform: script.network.rawValue,
+                    step: step, screenState: "See current screenshot", playbackSummary: nil, ocrText: [])
+                var question = PhoneTransactionQuestion(row)
+                question.options = WarmUpFailureClassifier.options(step: step).map { .init(id: $0.id, description: $0.description) }
+                return question.options.count > 1 ? [question] : []
             }, prepareCleanupAction: { action, frame in
                 try await HomeScreenRemovalGuard.prepare(action, frame: frame)
-            }, classifyAccount: { [weak self] frame, observation, script, brief in
+            }, classifyAccount: { [weak self] frame, observation, script, brief, accountPicker in
                 guard let self else { throw PhoneTransactionError.unavailable }
-                let scorer = try await self.requiredSemanticIfScorer()
+                let scorer = self.semanticEvaluator(frame: frame, observation: observation)
                 guard let handle = WarmUpStateTree.expectedHandle(brief), !handle.isEmpty,
                       let platform = Platform.allCases.first(where: { $0.displayName == script.network.rawValue }) else {
                     throw PhoneTransactionError.unavailable
                 }
                 return try await WarmUpAccountClassifier.classify(frame: frame,
                     platform: platform.displayName, accountLocation: WarmUpPlaybook.accountLocation(for: platform),
-                    handle: handle, scorer: scorer, observation: observation)
+                    handle: handle, scorer: scorer, observation: observation, accountPicker: accountPicker)
             }, classifyFailure: { [weak self] frame, observation, script, stepID, playbackSummary in
                 guard let self else { throw PhoneTransactionError.unavailable }
-                let scorer = try await self.requiredSemanticIfScorer()
+                let scorer = self.semanticEvaluator(frame: frame, observation: observation)
                 guard let step = self.warmUpContracts()?.step(scriptIdentifier: script.identifier, stepID: stepID.rawValue) else {
                     throw PhoneTransactionError.unavailable
                 }
@@ -579,15 +651,9 @@ final class DeviceManager {
                 let provider = self.visionProvider
                 let model = self.visionModel
                 let builtIn = try PhoneTransactionCompiler.builtIn(goal: goal, script: script)
-                if builtIn == nil, provider != .codex && provider != .claude {
-                    throw PhonePromptPlanningError.needsClarification("Choose Codex or Claude to prepare this workflow.")
+                guard provider == .codex || provider == .claude else {
+                    throw PhonePromptPlanningError.needsClarification("Choose Codex or Claude for LLM workflow decisions.")
                 }
-                // Watching to the end reads the observer's structured video fields, which only Codex and Claude report.
-                if builtIn?.phases.contains(where: { $0.states.contains { $0.check == .playback } }) == true, provider != .codex && provider != .claude {
-                    throw PhonePromptPlanningError.needsClarification("Choose Codex or Claude to watch a video to the end.")
-                }
-                progress(self.semanticIfState == .ready ? "Preparing workflow…" : "Loading Laya for screen classification…")
-                _ = try await self.requiredSemanticIfScorer()
                 try Task.checkCancellation()
                 if let builtIn {
                     progress("Using the built-in app-opening workflow…")
@@ -609,15 +675,6 @@ final class DeviceManager {
                         throw PhoneVisionError.unavailable("Workflow preparation timed out before any phone input. Check the selected provider's connection and try again.")
                     }
                     return try JSONDecoder().decode(PhoneTransactionPlan.self, from: data)
-                }
-                // Negated conditions read as their opposite to the classifier, so a plan that uses them is rewritten once.
-                let generate: @MainActor @Sendable (String, String, String?) async throws -> PhoneTransactionPlan = { prompt, instructions, phase in
-                    let plan = try await request(prompt, instructions, phase)
-                    let negated = PhoneTransactionCompiler.negatedConditions(plan)
-                    guard !negated.isEmpty else { return plan }
-                    progress("Rewording the workflow's conditions…")
-                    return try await request(prompt + "\nREWRITE these conditions as positive statements of what IS visible; negation is misread:\n"
-                        + negated.joined(separator: "\n"), instructions, phase)
                 }
                 if let script {
                     if script.activity == .watch,
@@ -670,30 +727,53 @@ final class DeviceManager {
                             checks into each recovery. Keep conditions under 120 characters and targets under
                             140 characters. The runtime already handles verification retries and action budgets.
                             """
-                        return try await generate(prompt, instructions, step.id.rawValue)
+                        return try await request(prompt, instructions, step.id.rawValue)
                     }
                 }
                 progress("Asking \(provider.displayName) to prepare the workflow…")
                 let prompt = try PhoneTransactionCompiler.request(goal: goal, script: nil)
-                return try await generate(prompt, PhoneTransactionCompiler.instructions, nil)
-            }, classify: { [weak self] question in
+                return try await request(prompt, PhoneTransactionCompiler.instructions, nil)
+            }, classify: { [weak self] question, frame in
                 guard let self else { throw PhoneTransactionError.unavailable }
-                let scorer = try await self.requiredSemanticIfScorer()
-                let row = SemanticIfRow(id: question.id, state: .string(question.evidence),
-                    question: question.question, options:
-                        question.options.map { .init(id: $0.id, description: $0.description) })
-                let result = try await scorer.score(row)
-                let selected: String? = if case .option(let id) = result.decision { id } else { nil }
-                return .init(selected: selected, probabilities: result.probabilities, margin: result.margin)
+                return try await self.semanticAnswer(question, frame: frame)
             }, recordDecision: { record, jpeg in
                 guard let journal = SemanticIfCaptureJournal.configured() else { return }
                 Task.detached(priority: .utility) { journal.write(record, jpeg: jpeg) }
+            }, control: control, interactiveInput: .init(perform: { [weak self] action in
+                guard let self, let agentHost, self.controlTargetMatches(device) else { throw PhoneVisionError.sourceChanged }
+                try await agentHost.dispatch(action, on: descriptor)
+            }, captureAfterInput: { after, before in
+                try await screen.capture(after: after, settlingFrom: before)
+            }), prepareInteraction: { [weak self] frame, history in
+                guard let self else { throw PhoneTransactionError.unavailable }
+                try planner.prepare(frame: frame, history: history, provider: self.visionProvider, model: self.visionModel)
+            }, finishInteraction: { planner.resetForNewRun() }, endInteraction: { planner.close() },
+               fastDirectLoop: true, introspect: { frame in
+                try await PhoneAppIntrospector.inspect(frame, reader: textReader)
+            }, interact: { [weak self] goal, snapshot, history in
+                guard let self else { throw PhoneVisionError.unavailable("This device is no longer available.") }
+                return try await planner.decide(goal: goal, snapshot: snapshot, history: history,
+                    provider: self.visionProvider, model: self.visionModel)
             })
-        let session = DevicePromptSession(deviceName: descriptor.name, deviceIdentifier: descriptor.identifier, blockedReason: blockedReason,
+        let session = DevicePromptSession(deviceName: descriptor.name, deviceIdentifier: descriptor.identifier,
+            thoughtLog: thoughtLog, activeRunID: activeRunID, blockedReason: blockedReason,
             visualRunner: runner, visualBlockedReason: visualBlockedReason,
+            agentBlockedReason: { [weak self] in
+                guard device.transport == .bluetoothHID, device.isConnected, agentHost?.connectionID(for: descriptor) != nil else {
+                    return "Connect the paired Bluetooth device in AssistiveTouch before running the Agent."
+                }
+                return switch self?.visionProvider {
+                case .codex, .claude: nil
+                default: "Choose Codex or Claude for app inspection."
+                }
+            },
             onVisualStart: { [weak self] in
                 guard let self, self.visionProvider == .onDevice else { return }
                 PhoneVisionClient.prewarm()
+            },
+            onRetire: { [weak self] in
+                planner.close()
+                self?.interactionPlanners.removeValue(forKey: descriptor.identifier)
             })
         promptSessions[descriptor.identifier] = session
         return session
@@ -706,18 +786,35 @@ final class DeviceManager {
         return service
     }
 
-    func refreshScreenSources(for device: Device) async throws {
-        guard device.isLive else { throw CancellationError() }
-        let screen = screenCapture(for: device)
-        await phoneSetup.refresh()
-        try Task.checkCancellation()
-        guard device.isLive else { throw CancellationError() }
-        try await screen.refresh()
-    }
-
     private var screenPhoneIdentities: [PhoneScreenPhoneIdentity] {
         phoneSetup.phones.map { PhoneScreenPhoneIdentity(id: $0.id, name: $0.name,
             bluetoothAddress: $0.bluetoothAddress, trusted: $0.trusted) }
+    }
+
+    private func refreshPhoneNames() {
+        let phones = screenPhoneIdentities
+        guard !phones.isEmpty else { return }
+        for device in allDevices() where device.isLive {
+            guard let current = PhoneScreenAssociation.trustedName(for: device.identifier, phones: phones),
+                  current != device.name else { continue }
+            device.name = current
+            controlTestStatus[device.identifier] = nil
+        }
+    }
+
+    private func controlTargetMatches(_ device: Device) -> Bool {
+        let id = device.identifier
+        let phones = screenPhoneIdentities
+        let phoneID = screenPhoneIDs[id]
+        guard PhoneScreenAssociation.matchesControlTarget(identifier: id, name: device.name,
+                  screenPhoneID: phoneID, phones: phones) else { return false }
+        guard let screen = screenServices[id], screen.isRunning || screen.isStarting else {
+            return verifiedScreens[id] == nil && phoneID == nil
+        }
+        guard screen.isRunning, phoneID != nil, let source = screen.selectedSourceID,
+              verifiedScreens[id] == source, screenOwners[source] == id else { return false }
+        return PhoneScreenAssociation.allowsSelection(source, for: id, phones: phones,
+            sources: screen.sources, automatic: automaticScreens.contains(id))
     }
 
     func matchingScreenSource(for device: Device) -> String? {
@@ -750,42 +847,57 @@ final class DeviceManager {
 
     private func refreshDeviceScreensPass() async {
         let devices = allDevices().filter(\.isLive)
-        var refreshedDevices: [(device: Device, identifier: String)] = []
-        for device in devices {
-            guard device.isLive else { continue }
-            let identifier = device.identifier
-            do {
-                try await refreshScreenSources(for: device)
-                guard device.isLive, device.identifier == identifier else { continue }
-                refreshedDevices.append((device, identifier))
-            } catch is CancellationError {
-            } catch {
-                guard device.isLive, device.identifier == identifier else { continue }
-                screenConnectionErrors[identifier] = error.localizedDescription
+        guard !devices.isEmpty else { return }
+        // Share discovery, never a capture session or first-frame barrier.
+        await phoneSetup.refresh()
+        refreshPhoneNames()
+        let inventory: [PhoneScreenSource]
+        do {
+            inventory = try await PhoneScreenCaptureService.discoverSources()
+        } catch {
+            for device in devices where device.isLive {
+                screenConnectionErrors[device.identifier] = error.localizedDescription
+            }
+            return
+        }
+        await withDiscardingTaskGroup { group in
+            for device in devices where device.isLive {
+                let id = device.persistentModelID
+                group.addTask { await self.refreshScreen(id, inventory: inventory) }
             }
         }
-        for (device, identifier) in refreshedDevices {
-            guard device.isLive, device.identifier == identifier else { continue }
-            do {
-                let screen = screenCapture(for: device)
-                if screen.isRunning {
-                    screenConnectionErrors[identifier] = nil
-                    continue
-                }
-                guard screen.authorizationStatus == .authorized,
-                      !screen.isStarting,
-                      !isScreenAutoConnectDisabled(for: device),
-                      screenConnectionAttempts[identifier] == nil,
-                      screenConnectionStops[identifier] == nil,
-                      promptSessions[identifier]?.isRunning != true,
-                      let sourceID = matchingScreenSource(for: device) else { continue }
-                try await connectScreen(for: device, sourceID: sourceID, automatically: true)
-            } catch is CancellationError {
-            } catch {
-                guard device.isLive, device.identifier == identifier,
-                      !isScreenAutoConnectDisabled(for: device) else { continue }
-                screenConnectionErrors[identifier] = error.localizedDescription
+    }
+
+    private func refreshScreen(_ id: PersistentIdentifier, inventory: [PhoneScreenSource]) async {
+        guard let device = context.model(for: id) as? Device, device.isLive else { return }
+        let identifier = device.identifier
+        let screen = screenCapture(for: device)
+        await screen.updateSources(inventory)
+        guard device.isLive, device.identifier == identifier,
+              !screen.isStarting, screenConnectionAttempts[identifier] == nil,
+              screenConnectionStops[identifier] == nil else { return }
+        if let source = verifiedScreens[identifier] {
+            let phones = screenPhoneIdentities
+            if screen.isRunning, screen.selectedSourceID == source,
+               let phone = PhoneScreenAssociation.selectedPhone(bluetoothAddress: identifier, phones: phones),
+               screenPhoneIDs[identifier] == phone.id,
+               PhoneScreenAssociation.allowsSelection(source, for: identifier, phones: phones,
+                   sources: inventory, automatic: automaticScreens.contains(identifier)) {
+                screenConnectionErrors[identifier] = nil
+                return
             }
+            await stopScreen(for: device, manual: false)
+            guard device.isLive, device.identifier == identifier else { return }
+        }
+        guard screen.authorizationStatus == .authorized, !screen.isRunning,
+              !isScreenAutoConnectDisabled(for: device), promptSessions[identifier]?.isRunning != true,
+              let sourceID = matchingScreenSource(for: device) else { return }
+        do {
+            try await connectScreen(for: device, sourceID: sourceID, automatically: true)
+        } catch is CancellationError {
+        } catch {
+            guard device.isLive, device.identifier == identifier, !isScreenAutoConnectDisabled(for: device) else { return }
+            screenConnectionErrors[identifier] = error.localizedDescription
         }
     }
 
@@ -818,25 +930,27 @@ final class DeviceManager {
         }
         var startedCapture = false
         do {
-            await phoneSetup.refresh()
+            if !automatically { await phoneSetup.refresh() }
             try Task.checkCancellation()
             guard device.isLive, device.identifier == identifier,
                   screenConnectionAttempts[identifier] == attempt,
                   !disabledScreenAutoConnections.contains(identifier) else { throw CancellationError() }
-            guard PhoneScreenAssociation.selectedPhone(bluetoothAddress: identifier, phones: screenPhoneIdentities) != nil,
+            let phones = screenPhoneIdentities
+            guard let phone = PhoneScreenAssociation.selectedPhone(bluetoothAddress: identifier, phones: phones),
                   service.sources.contains(where: { $0.id == sourceID }) else {
                 throw PhoneVisionError.unavailable("Couldn’t identify the trusted USB phone for \(device.name). Unlock it, confirm Trust, and refresh.")
             }
-            let automaticMatch = matchingScreenSource(for: device)
-            guard !automatically || automaticMatch == sourceID else {
-                throw PhoneVisionError.unavailable("Choose this phone’s screen in the screen picker before connecting it.")
+            guard PhoneScreenAssociation.allowsSelection(sourceID, for: identifier, phones: phones,
+                      sources: service.sources, automatic: automatically) else {
+                throw PhoneVisionError.unavailable("Choose the USB screen belonging to \(device.name).")
             }
-            if let automaticMatch, automaticMatch != sourceID {
-                throw PhoneVisionError.unavailable("That screen belongs to a different phone. Select the screen for \(device.name).")
+            if screenPhoneIDs.contains(where: { $0.key != identifier && $0.value == phone.id }) {
+                throw PhoneVisionError.unavailable("This iPhone already has a device session.")
             }
             if let owner = screenOwners[sourceID], owner != identifier {
                 throw PhoneVisionError.unavailable("This screen is already connected to another device session.")
             }
+            screenPhoneIDs[identifier] = phone.id
             screenOwners[sourceID] = identifier
             startedCapture = true
             try await service.start(sourceID: sourceID)
@@ -844,6 +958,11 @@ final class DeviceManager {
             guard device.isLive, device.identifier == identifier,
                   screenConnectionAttempts[identifier] == attempt,
                   !disabledScreenAutoConnections.contains(identifier) else { throw CancellationError() }
+            let currentPhones = screenPhoneIdentities
+            guard PhoneScreenAssociation.selectedPhone(bluetoothAddress: identifier, phones: currentPhones)?.id == phone.id,
+                  PhoneScreenAssociation.allowsSelection(sourceID, for: identifier, phones: currentPhones,
+                      sources: service.sources, automatic: automatically) else { throw PhoneScreenCaptureError.sourceChanged }
+            if automatically { automaticScreens.insert(identifier) } else { automaticScreens.remove(identifier) }
             screenOwners = screenOwners.filter { $0.value != identifier || $0.key == sourceID }
             verifiedScreens[identifier] = sourceID
             screenConnectionErrors[identifier] = nil
@@ -856,17 +975,17 @@ final class DeviceManager {
                 verifiedScreens[identifier] = nil
                 await service.stop()
                 if screenConnectionAttempts[identifier] == attempt {
-                    screenOwners = screenOwners.filter { $0.value != identifier }
+                    releaseScreen(for: identifier)
                 }
             }
             throw error
         }
     }
 
-    func stopScreen(for device: Device) async {
+    func stopScreen(for device: Device, manual: Bool = true) async {
         guard device.isLive else { return }
         let identifier = device.identifier
-        disabledScreenAutoConnections.insert(identifier)
+        if manual { disabledScreenAutoConnections.insert(identifier) }
         screenConnectionAttempts[identifier] = nil
         let stop = UUID()
         screenConnectionStops[identifier] = stop
@@ -874,9 +993,15 @@ final class DeviceManager {
         verifiedScreens[identifier] = nil
         await screenServices[identifier]?.stop()
         if screenConnectionStops[identifier] == stop {
-            screenOwners = screenOwners.filter { $0.value != identifier }
+            releaseScreen(for: identifier)
             screenConnectionStops[identifier] = nil
         }
+    }
+
+    private func releaseScreen(for identifier: String) {
+        screenOwners = screenOwners.filter { $0.value != identifier }
+        automaticScreens.remove(identifier)
+        screenPhoneIDs[identifier] = nil
     }
 
     func bind(_ device: Device, to persona: Persona) {
@@ -905,7 +1030,9 @@ final class DeviceManager {
             Task { await screen.stop() }
         }
         verifiedScreens[device.identifier] = nil
-        screenOwners = screenOwners.filter { $0.value != device.identifier }
+        releaseScreen(for: device.identifier)
+        controlTestStatus[device.identifier] = nil
+        autoLockStatus[device.identifier] = nil
         host(for: device.transport).disconnect(device.descriptor)
         context.delete(device)
         try? context.save()
@@ -923,7 +1050,7 @@ final class DeviceManager {
             guard let device = allDevices().first(where: { $0.identifier == identifier }) else { return }
             device.connectionState = state
             if state == .disconnected {
-                if !runnerActive(for: device.descriptor) {
+                if device.transport == .bluetoothHID || !runnerActive(for: device.descriptor) {
                     promptSessions[identifier]?.cancel(because: "Stopped because the phone disconnected.")
                 }
                 scheduleReconnect(for: device)

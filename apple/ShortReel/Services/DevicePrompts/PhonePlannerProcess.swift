@@ -49,6 +49,18 @@ enum PhonePlannerProcess {
         maximumOutputBytes: Int = 1_000_000
     ) async throws -> PhonePlannerProcessResult {
         try Task.checkCancellation()
+        let process = try prepare(executable: executable, arguments: arguments, directory: directory,
+            environment: environment, timeout: timeout, maximumOutputBytes: maximumOutputBytes)
+        return try await process.request(input ?? Data())
+    }
+
+    /// Begin startup while the phone gathers evidence. A one-shot CLI gets
+    /// EOF after stdin. A streaming CLI has exactly one outstanding turn.
+    static func prepare(executable: URL, arguments: [String], directory: URL,
+                        environment: [String: String]? = nil, timeout: TimeInterval = 60,
+                        maximumOutputBytes: Int = 1_000_000,
+                        isReply: (@Sendable (Data) throws -> Bool)? = nil) throws -> Channel {
+        try Task.checkCancellation()
         guard executable.isFileURL, directory.isFileURL,
               timeout.isFinite, timeout > 0, timeout < Double(Int.max) / 1_000_000_000,
               maximumOutputBytes >= 0 else {
@@ -61,15 +73,34 @@ enum PhonePlannerProcess {
             throw PhonePlannerProcessError.invalidConfiguration("The phone planner arguments or environment contain an invalid value.")
         }
         let runner = PhonePlannerProcessRunner(executable: executable, arguments: arguments,
-            directory: directory, input: input ?? Data(), environment: environment,
-            timeout: timeout, maximumOutputBytes: maximumOutputBytes)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                runner.start(continuation)
-            }
-        } onCancel: {
-            runner.cancel()
+            directory: directory, environment: environment, timeout: timeout,
+            maximumOutputBytes: maximumOutputBytes, isReply: isReply)
+        return Channel(runner)
+    }
+
+    final class Channel: Sendable {
+        private let runner: PhonePlannerProcessRunner
+
+        fileprivate init(_ runner: PhonePlannerProcessRunner) {
+            self.runner = runner
+            runner.launch()
         }
+
+        func request(_ input: Data) async throws -> PhonePlannerProcessResult {
+            try Task.checkCancellation()
+            let reply = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    runner.send(input, continuation)
+                }
+            } onCancel: {
+                self.close()
+            }
+            try Task.checkCancellation()
+            return reply
+        }
+
+        func close() { runner.cancel() }
+        deinit { runner.cancel() }
     }
 }
 
@@ -79,7 +110,13 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
     private let outputPipe = Pipe()
     private let errorPipe = Pipe()
     private let inputPipe = Pipe()
-    private let input: Data
+    private var input = Data()
+    private let isReply: (@Sendable (Data) throws -> Bool)?
+    private var lineStart = 0
+    private var scanned = 0
+    private var paused = false
+    private var sent = false
+    private var terminalResult: Result<PhonePlannerProcessResult, Error>?
     private let timeout: TimeInterval
     private let maximumOutputBytes: Int
     private var continuation: CheckedContinuation<PhonePlannerProcessResult, Error>?
@@ -99,9 +136,10 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
     private var failure: Error?
     private var finished = false
 
-    init(executable: URL, arguments: [String], directory: URL, input: Data,
-         environment: [String: String]?, timeout: TimeInterval, maximumOutputBytes: Int) {
-        self.input = input
+    init(executable: URL, arguments: [String], directory: URL,
+         environment: [String: String]?, timeout: TimeInterval, maximumOutputBytes: Int,
+         isReply: (@Sendable (Data) throws -> Bool)?) {
+        self.isReply = isReply
         self.timeout = timeout
         self.maximumOutputBytes = maximumOutputBytes
         process.executableURL = executable
@@ -113,10 +151,8 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
         process.standardInput = inputPipe
     }
 
-    func start(_ continuation: CheckedContinuation<PhonePlannerProcessResult, Error>) {
+    func launch() {
         queue.async { [self] in
-            self.continuation = continuation
-            if let failure { finish(.failure(failure)); return }
             do {
                 try makeNonblocking(outputPipe.fileHandleForReading.fileDescriptor)
                 try makeNonblocking(errorPipe.fileHandleForReading.fileDescriptor)
@@ -139,16 +175,47 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
                 try? errorPipe.fileHandleForWriting.close()
                 try? inputPipe.fileHandleForReading.close()
                 installReaders()
-                installWriter()
-                let timer = DispatchSource.makeTimerSource(queue: queue)
-                timer.schedule(deadline: .now() + timeout)
-                timer.setEventHandler { [weak self] in self?.beginFailure(PhonePlannerProcessError.timedOut) }
-                timeoutSource = timer
-                timer.resume()
+                armTimeout()
             } catch {
                 beginFailure(PhonePlannerProcessError.launchFailed(error.localizedDescription))
             }
         }
+    }
+
+    func send(_ input: Data, _ continuation: CheckedContinuation<PhonePlannerProcessResult, Error>) {
+        queue.async { [self] in
+            guard !sent || isReply != nil else {
+                continuation.resume(throwing: PhonePlannerProcessError.invalidConfiguration("This phone request was already sent."))
+                return
+            }
+            sent = true
+            if let terminalResult { continuation.resume(with: terminalResult); return }
+            if let failure { continuation.resume(throwing: failure); return }
+            guard self.continuation == nil else {
+                continuation.resume(throwing: PhonePlannerProcessError.invalidConfiguration("A phone decision is already in progress."))
+                return
+            }
+            self.continuation = continuation
+            armTimeout()
+            guard !inputClosed else { return } // Process exited. Drain remaining diagnostics.
+            self.input = input
+            inputOffset = 0
+            if let inputSource, paused {
+                paused = false
+                inputSource.resume()
+            } else {
+                installWriter()
+            }
+        }
+    }
+
+    private func armTimeout() {
+        timeoutSource?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + timeout)
+        timer.setEventHandler { [weak self] in self?.beginFailure(PhonePlannerProcessError.timedOut) }
+        timeoutSource = timer
+        timer.resume()
     }
 
     func cancel() {
@@ -197,7 +264,13 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
                     return
                 }
                 if isError { errors.append(contentsOf: buffer.prefix(count)) }
-                else { output.append(contentsOf: buffer.prefix(count)) }
+                else {
+                    output.append(contentsOf: buffer.prefix(count))
+                    if let isReply {
+                        do { try consumeLines(isReply) }
+                        catch { beginFailure(error); return }
+                    }
+                }
             } else if count == 0 {
                 closeReader(isError: isError)
                 completeIfReady()
@@ -212,11 +285,44 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
         }
     }
 
+    private func consumeLines(_ isReply: (Data) throws -> Bool) throws {
+        var reply: Data?
+        while let end = output[scanned...].firstIndex(of: 0x0A) {
+            let line = output.subdata(in: lineStart..<end)
+            lineStart = end + 1
+            scanned = lineStart
+            guard !line.isEmpty, try isReply(line) else { continue }
+            guard reply == nil, continuation != nil, paused else {
+                throw PhonePlannerProcessError.invalidConfiguration("Unexpected phone planner reply.")
+            }
+            reply = line
+        }
+        scanned = output.count
+        guard let reply, let continuation else { return }
+        self.continuation = nil
+        timeoutSource?.cancel()
+        timeoutSource = nil
+        output = Data(output[lineStart...])
+        lineStart = 0
+        scanned = output.count
+        errors.removeAll(keepingCapacity: false)
+        continuation.resume(returning: .init(stdout: reply, stderr: Data(), exitCode: 0))
+    }
+
+    private func inputSent() {
+        guard isReply != nil else { closeInput(); return }
+        guard !paused else { return }
+        inputSource?.suspend()
+        paused = true
+        input = Data()
+        inputOffset = 0
+    }
+
     private func writeInput() {
         guard !finished, failure == nil, !inputClosed else { return }
         let descriptor = inputPipe.fileHandleForWriting.fileDescriptor
         for _ in 0..<16 {
-            guard inputOffset < input.count else { closeInput(); return }
+            guard inputOffset < input.count else { inputSent(); return }
             let offset = inputOffset
             let count = input.withUnsafeBytes { buffer in
                 Darwin.write(descriptor, buffer.baseAddress!.advanced(by: offset), min(16_384, buffer.count - offset))
@@ -232,7 +338,7 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
                 return
             }
         }
-        if inputOffset == input.count { closeInput() }
+        if inputOffset == input.count { inputSent() }
     }
 
     private func closeReader(isError: Bool) {
@@ -252,7 +358,11 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
     private func closeInput() {
         guard !inputClosed else { return }
         inputClosed = true
-        if let source = inputSource { source.cancel(); inputSource = nil }
+        if let source = inputSource {
+            if paused { source.resume(); paused = false }
+            source.cancel()
+            inputSource = nil
+        }
         else { try? inputPipe.fileHandleForWriting.close() }
     }
 
@@ -268,8 +378,9 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
         process.terminate()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .milliseconds(250))
-        timer.setEventHandler { [weak self] in
-            guard let self, !self.finished else { return }
+        // Keep teardown alive even when an idle channel loses its last owner.
+        timer.setEventHandler { [self] in
+            guard !finished else { return }
             if self.process.isRunning { _ = Darwin.kill(self.process.processIdentifier, SIGKILL) }
             self.finish(.failure(error))
         }
@@ -281,12 +392,15 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
         guard !finished, let exitCode else { return }
         if let failure { finish(.failure(failure)) }
         else if outputClosed && errorClosed {
-            finish(.success(.init(stdout: output, stderr: errors, exitCode: exitCode)))
+            if isReply != nil { finish(.failure(PhonePlannerProcessError.pipeFailed(EPIPE))) }
+            else { finish(.success(.init(stdout: output, stderr: errors, exitCode: exitCode))) }
         }
     }
 
     private func finish(_ result: Result<PhonePlannerProcessResult, Error>) {
-        guard !finished, let continuation else { return }
+        guard !finished else { return }
+        let continuation = self.continuation
+        terminalResult = result
         finished = true
         self.continuation = nil
         process.terminationHandler = nil
@@ -300,6 +414,6 @@ private final class PhonePlannerProcessRunner: @unchecked Sendable {
         try? outputPipe.fileHandleForWriting.close()
         try? errorPipe.fileHandleForWriting.close()
         try? inputPipe.fileHandleForReading.close()
-        continuation.resume(with: result)
+        continuation?.resume(with: result)
     }
 }

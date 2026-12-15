@@ -59,10 +59,11 @@ import Foundation
         var fixtures: [[String: Any]] = []
         var asked: [String: Int] = [:]
         rig.classifyOverride = { question in
-            let queue = flow.answers[question.id] ?? []
+            // Existing replay fixtures exercise query replacement. Empty-field typing has its own regression.
+            let queue = flow.answers[question.id] ?? (question.id == "search.field" ? ["focused"] : [])
             defer { asked[question.id, default: 0] += 1 }
             guard let expected = answer?(question) ?? (queue.isEmpty ? nil : queue[min(asked[question.id, default: 0], queue.count - 1)]) else {
-                throw T.Failure.assertion("\(flow.script.network.rawValue): unexpected Laya question \(question.id) with \(question.options.map(\.id))")
+                throw T.Failure.assertion("\(flow.script.network.rawValue): unexpected the LLM question \(question.id) with \(question.options.map(\.id))")
             }
             fixtures.append(["id": question.id, "state": question.evidence, "question": question.question,
                 "options": question.options.map { ["id": $0.id, "description": $0.description] }, "expected": expected])
@@ -80,7 +81,7 @@ import Foundation
         try T.expect(run.rig.actions.filter { $0 == .swipe(.up) }.count == flow.script.itemLimit - 1, "\(name): expected one swipe between items")
         try T.expect(run.rig.actions.filter { $0 == .typeText(flow.query) }.count == 1, "\(name): did not type the niche query once")
         try T.expect(run.rig.accountCalls == 1 && run.rig.captures == flow.frames.count, "\(name): account checks or observations drifted")
-        try T.expect(run.rig.records.filter { $0.source == .laya }.count == run.fixtures.count, "\(name): Laya decisions were not all captured")
+        try T.expect(run.rig.records.filter { $0.source == .llm }.count == run.fixtures.count, "\(name): the LLM decisions were not all captured")
         let file = "SemanticIf/Tests/SemanticIfTests/Fixtures/\(fixture ?? name.lowercased() + "-watch-transitions").json"
         if let directory = ProcessInfo.processInfo.environment["SHORTREEL_EXPORT_WATCH_FIXTURES"] {
             try JSONSerialization.data(withJSONObject: run.fixtures, options: [.prettyPrinted, .sortedKeys])
@@ -136,7 +137,7 @@ import Foundation
         return Flow(script: WarmUpScript(network: .tikTok, activity: .watch, itemLimit: 2, duration: 600,
                 likeLimit: engaged ? 1 : 0, followLimit: engaged ? 1 : 0), query: "swing trading", frames: frames, answers: [
             "account.launcher.verify": ["confirmed"], "search.feed.verify": ["confirmed"], "suggestion.suggestions": ["suggestions"],
-            "open.player0": ["live"], "open.player2": ["player"], "advance.player": ["player"], "advance.player.verify": ["player"],
+            "open.grid0": ["grid"], "open.player0": ["live", "player"], "advance.player": ["player"], "advance.player.verify": ["player"],
             "like.heart": ["unliked"], "like.heart.verify": ["confirmed"], "follow.badge": ["available"], "follow.badge.verify": ["confirmed"]])
     }
 
@@ -169,11 +170,11 @@ import Foundation
                 video: video("@barista", "Tulip pour in slow motion", progress))
         }
         return Flow(script: WarmUpScript(network: .instagram, activity: .watch, itemLimit: 2, duration: 600), query: "latte art",
-            frames: [home, home, feed, profile, profile, explore, focused, focused, typed, results, reels, ad, reels, captionless(0.05),
+            frames: [home, home, feed, profile, profile, profile, explore, focused, focused, typed, results, reels, ad, reels, captionless(0.05),
                      captionless(0.6), captionless(0.95), captionless(0.01), captionless(0.1),
                      second(0.1, "A different full-screen Reel is playing with like, comment, and share icons on the right."),
                      second(0.6), second(0.95), second(0.01)],
-            answers: ["account.launcher.verify": ["confirmed"], "search.start.verify": ["confirmed"], "search.typed": ["suggestions"],
+            answers: ["account.launcher.verify": ["confirmed"], "account.profile": ["tabs"], "account.profileName": ["readable"], "search.start.verify": ["confirmed"], "search.typed": ["suggestions"],
                       "advance.player": ["player"], "advance.player.verify": ["player"]])
     }
 
@@ -268,12 +269,22 @@ import Foundation
 
         let watched = try await check(tikTok(), store: store)
         try T.expect(watched.rig.records.contains { $0.question?.id == "open.player0" && $0.selected == "live" }
-            && watched.rig.records.contains { $0.question?.id == "open.player1" && $0.selected == "ad" && $0.source == .deterministic },
+            && watched.rig.records.contains { $0.question?.id == "open.player0" && $0.selected == "ad" && $0.source == .deterministic },
             "TikTok: a LIVE room or a Sponsored video was not rejected before counting")
-        try T.expect(watched.rig.records.filter { $0.source == .laya }.count == 6
+        try T.expect(watched.rig.records.filter { $0.source == .llm }.count == 10
             && watched.rig.records.contains { $0.phase == "advance" && $0.pending == "ready" && $0.source == .deterministic && $0.selected == "confirmed" }
             && watched.rig.accountObservations.first?.checkEvidence == tikTok().frames[3].evidence,
-            "TikTok: Laya was asked beyond the ambiguous states, the next video's new identity did not confirm the swipe, or the profile's evidence missed the account check")
+            "TikTok: the LLM was asked beyond the ambiguous states, the next video's new identity did not confirm the swipe, or the profile's evidence missed the account check")
+        try T.expect(watched.rig.inspectionQuestions.flatMap { $0 }.contains {
+            $0.id == "open.grid0" && $0.evidence.contains("@streamer") && $0.evidence.contains("Rejected candidates")
+        }, "Rejected candidates were forgotten before returning to the grid")
+        var emptyFrames = tikTok().frames
+        emptyFrames.remove(at: 7)
+        var emptyAnswers = tikTok().answers
+        emptyAnswers["search.field"] = ["empty"]
+        let empty = try await run(.init(script: tikTok().script, query: tikTok().query, frames: emptyFrames, answers: emptyAnswers), store: store)
+        try T.expect(!empty.rig.actions.contains(.press(.selectAll)) && empty.rig.captures == tikTok().frames.count - 1
+            && empty.result.contains("Verified 2 item(s)"), "An empty field still required select-all and an extra observation")
         let engaged = try await check(tikTok(engaged: true), store: store, fixture: "tiktok-watch-engagement")
         func engagement(_ run: Run, _ state: String) -> [String] {
             run.rig.records.filter { $0.state == state }.map { "\($0.pending ?? "-").\($0.selected ?? "-").\($0.source.rawValue)" }
@@ -284,6 +295,7 @@ import Foundation
             && !engaged.rig.questions.contains { $0.id.hasPrefix("like.") || $0.id.hasPrefix("follow.") },
             "TikTok: like and follow did not follow the structured reading and verify its flip before the single advance swipe")
         let reels = try await check(instagram(), store: store)
+        try await instagramForYouResults(store: store)
         let shorts = try await check(youtube(), store: store)
         for (name, run) in [("Instagram", reels), ("YouTube", shorts)] {
             try T.expect(run.rig.records.contains { $0.phase == "open" && $0.selected == "sponsored" && $0.source == .shortCircuit }
@@ -293,12 +305,12 @@ import Foundation
         try T.expect(shorts.rig.records.contains { $0.pending == "playing" && $0.observation.state == .dialog && $0.selected == nil }
             && shorts.rig.records.contains { $0.state == "playback" && $0.selected == "prompt" && $0.source == .shortCircuit }
             && shorts.rig.records.contains { $0.state == "playback" && $0.pending == "prompt" && $0.selected == "confirmed" && $0.source == .deterministic },
-            "YouTube: a sheet during playback was not dismissed without Laya and verified by the returning player")
+            "YouTube: a sheet during playback was not dismissed without the LLM and verified by the returning player")
         let posts = try await check(x(), store: store)
         try T.expect(!posts.rig.questions.contains { $0.id.hasPrefix("advance.") || $0.id == "open.first" }
             && posts.rig.records.contains { $0.state == "first" && $0.selected == "original" && $0.source == .shortCircuit }
             && posts.rig.records.contains { $0.phase == "advance" && $0.pending == "feed" && $0.source == .deterministic },
-            "X: the first post or the feed scroll asked Laya instead of reading the author row and comparing post identities")
+            "X: the first post or the feed scroll asked the LLM instead of reading the author row and comparing post identities")
 
         try await negativeTikTok(store: store)
         let flow = youtube()
@@ -314,6 +326,41 @@ import Foundation
         try await captionlessAdvance(store: store)
         try units()
         print("Watch flow passed for TikTok, Instagram, YouTube, and X: account → search → open → consume → advance with contract budgets, ads and LIVE skipped, captionless items, playback sheets, like + follow")
+    }
+
+    /// Instagram's current search layout can show Profiles instead of Accounts and omit the Reels tab.
+    static func instagramForYouResults(store: WarmUpContractStore) async throws {
+        let base = instagram()
+        for accountTab in ["Profiles", "Accounts"] {
+            let tabs: [(String, Double)] = [("For you", 0.118), (accountTab, 0.118), ("Audio", 0.118), ("Tags", 0.118)]
+            let grid = Frame(evidence: "Instagram search results for latte art show For you selected beside \(accountTab), Audio, and Tags, with loaded video thumbnails and no Reels tab.",
+                text: [("9:41", 0.02), ("latte art", 0.066)] + tabs + [("12.4K", 0.4)], keyboard: false)
+            var answers = base.answers
+            answers["search.results"] = ["grid"]
+            let frames = Array(base.frames.prefix(10)) + [grid, grid, base.frames[12], grid] + Array(base.frames.dropFirst(14))
+            let flow = Flow(script: base.script, query: base.query, frames: frames, answers: answers)
+            let run = try await run(flow, store: store)
+            try T.expect(run.result.contains("Verified 2 item(s)") && run.rig.accountCalls == 1
+                && run.rig.actions.filter { $0 == .typeText(base.query) }.count == 1
+                && run.rig.actions.filter { $0 == .swipe(.up) }.count == 1
+                && !run.rig.steps.contains { $0.action == "Rechecking the app" },
+                "Instagram \(accountTab) results without Reels did not stay in the watch/advance loop")
+            try T.expect(!run.rig.records.contains {
+                $0.phase == "search" && $0.state == "results" && ($0.selected == "tabs" || $0.pending == "tabs")
+            }, "Instagram tried to tap a Reels tab absent from the current results")
+        }
+        let loading = Frame(evidence: "Instagram search results for latte art show For you, Profiles, Audio, and Tags, with pale loading placeholders; video thumbnails have not loaded.",
+            text: [("9:41", 0.02), ("latte art", 0.066), ("For you", 0.118), ("Profiles", 0.118), ("Audio", 0.118), ("Tags", 0.118)], keyboard: false)
+        let grid = Frame(evidence: "Instagram For you results for latte art have loaded video thumbnails with no Reels tab.",
+            text: loading.text + [("12.4K", 0.4)], keyboard: false)
+        var answers = base.answers
+        answers["search.results"] = ["spinner", "grid"]
+        answers["search.results.verify"] = ["confirmed"]
+        let frames = Array(base.frames.prefix(10)) + [loading, grid, grid, base.frames[12], grid] + Array(base.frames.dropFirst(14))
+        let loaded = try await run(.init(script: base.script, query: base.query, frames: frames, answers: answers), store: store)
+        try T.expect(loaded.result.contains("Verified 2 item(s)") && loaded.rig.accountCalls == 1
+            && loaded.rig.records.contains { $0.phase == "search" && $0.selected == "spinner" },
+            "Instagram loading placeholders were tapped or triggered a fresh account check")
     }
 
     /// Runs a flow that must fail, returning its rig; test assertions still propagate.
@@ -334,9 +381,10 @@ import Foundation
         let typed = flow.frames.firstIndex { $0.text.contains { $0.0 == "swing trading" } }! + 1
         let untyped = try await failing(flow, store: store, from: typed, show: flow.frames[typed - 2])
         let afterTyping = untyped.actions.drop { $0 != .typeText("swing trading") }.dropFirst()
-        try T.expect(untyped.actions.filter { $0 == .typeText("swing trading") }.count == 1 && !untyped.actions.contains(.swipe(.up))
-            && afterTyping.first == .home && !afterTyping.contains { if case .swipe = $0 { true } else { false } },
-            "A missing query allowed browsing instead of restarting from Home")
+        try T.expect(untyped.actions.filter { $0 == .typeText("swing trading") }.count == 2 && !untyped.actions.contains(.swipe(.up))
+            && Array(afterTyping) == [.press(.selectAll), .typeText("swing trading")] && untyped.accountCalls == 1
+            && !untyped.records.contains { $0.phase == "suggestion" || $0.phase == "open" },
+            "A missing query allowed browsing, replayed account setup, or exceeded one local repair: \(untyped.actions)")
         let swiped = flow.frames.lastIndex { $0.video?.caption.hasSuffix("number 1") == true && $0.video?.progress == 0.1 }! + 2
         let same = try await failing(flow, store: store, from: swiped, show: flow.frames[swiped - 2])
         try T.expect(same.actions.filter { $0 == .swipe(.up) }.count == 1 + PhoneVisualRunner.maximumResumes
@@ -499,7 +547,7 @@ import Foundation
                                                 (.playback, clip, [], nil), (.playback, nil, [], "unknown"), (.popularVideo, clip, [.adLabel], "ad"),
                                                 (.popularVideo, clip, [], nil), (.advance, nil, [], "unknown"), (.advance, nil, [.resultsTabs], nil), (.advance, clip, [], nil)] {
             try T.expect(PhoneWatchChecks.answer(check: check, video: video, signals: signals) == answer,
-                "\(check) answered without Laya incorrectly for video \(video?.playing.map(String.init) ?? "nil") and \(signals)")
+                "\(check) answered without the LLM incorrectly for video \(video?.playing.map(String.init) ?? "nil") and \(signals)")
         }
         try T.expect(PhoneWatchChecks.answer(check: .playback, video: clip, signals: [], advancing: true) == "playing"
             && PhoneWatchChecks.question(id: "consume.playback", check: .playback, evidence: "", video: clip)?.options.map(\.id) == ["playing", "unknown"]

@@ -44,8 +44,32 @@ struct ShortReelApp: App {
                 }
         }
         .modelContainer(container)
+
+        Settings {
+            ShortReelSettingsView()
+                .environment(deviceManager)
+        }
     }
 
+}
+
+private struct ShortReelSettingsView: View {
+    @Environment(DeviceManager.self) private var deviceManager
+
+    var body: some View {
+        @Bindable var manager = deviceManager
+        Form {
+            Section("Agent") {
+                Toggle("Show chain of thought", isOn: $manager.showChainOfThought)
+                Text("Stream model reasoning and intermediary steps in the Agent view. Off by default for faster, quieter runs.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 420)
+        .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 @MainActor

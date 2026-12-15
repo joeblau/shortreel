@@ -2,6 +2,8 @@ import Foundation
 
 enum CodexPhonePlanner {
     static let defaultModel = "gpt-6-astra"
+    static let disabledFeatures = ["shell_tool", "unified_exec", "shell_snapshot", "apps", "plugins", "hooks",
+                                   "multi_agent", "browser_use", "computer_use", "image_generation", "memories", "skill_search"]
 
     struct Configuration: Sendable {
         let executable: URL
@@ -32,7 +34,7 @@ enum CodexPhonePlanner {
         isInstalled ? nil : "Install the Codex CLI and run ‘codex login’ in Terminal to use Codex."
     }
 
-    private static func configuration(model: String) throws -> Configuration {
+    static func configuration(model: String) throws -> Configuration {
         guard let executable = executableURL else {
             throw PhoneVisionError.unavailable(unavailabilityReason ?? "The Codex CLI is unavailable.")
         }
@@ -56,15 +58,22 @@ enum CodexPhonePlanner {
             imageSize: CGSize(width: frame.pixelWidth, height: frame.pixelHeight))
     }
 
-    static func inspectScreen(frame: PhoneScreenFrame, model: String = defaultModel, question: String? = nil) async throws -> PhoneScreenObservation {
-        try await inspectScreen(frame: frame, configuration: configuration(model: model), question: question)
+    static func prepareInteraction(frame: PhoneScreenFrame, history: [PhoneVisionStep], allowHome: Bool,
+                                   model: String, override: Configuration? = nil) throws -> Prepared {
+        try prepare(frame: frame, history: Array(history.suffix(1)),
+            schema: PhoneInteractionDecision.schema(allowHome: allowHome),
+            configuration: override ?? configuration(model: model), instructionText: PhoneInteractionDecision.instructions)
     }
 
-    static func inspectScreen(frame: PhoneScreenFrame, configuration: Configuration, question: String? = nil) async throws -> PhoneScreenObservation {
-        let data = try await request(prompt: PhonePlannerContext.inspectionPrompt + (question.map { "\nVisual question: " + $0 } ?? ""),
-            frame: frame, history: [], schema: PhonePlannerResponse.schema(inspectOnly: true), configuration: configuration,
-            instructionText: PhonePlannerContext.inspectionInstructions)
-        return try PhonePlannerResponse.observation(from: data)
+    static func inspectScreen(frame: PhoneScreenFrame, model: String = defaultModel, question: String? = nil, questions: [PhoneTransactionQuestion] = []) async throws -> PhoneScreenObservation {
+        try await inspectScreen(frame: frame, configuration: configuration(model: model), question: question, questions: questions)
+    }
+
+    static func inspectScreen(frame: PhoneScreenFrame, configuration: Configuration, question: String? = nil, questions: [PhoneTransactionQuestion] = []) async throws -> PhoneScreenObservation {
+        let data = try await request(prompt: PhonePlannerContext.semanticPrompt(focus: question, questions: questions),
+            frame: frame, history: [], schema: PhonePlannerResponse.schema(inspectOnly: true, questions: questions), configuration: configuration,
+            instructionText: questions.isEmpty ? PhonePlannerContext.inspectionInstructions : PhonePlannerContext.semanticInstructions)
+        return try PhonePlannerResponse.observation(from: data, questions: questions, frameID: frame.id)
     }
 
     static func locateInput(request prompt: String, frame: PhoneScreenFrame, model: String = defaultModel) async throws -> PhoneVisionDecision {
@@ -83,11 +92,19 @@ enum CodexPhonePlanner {
     private static func request(prompt: String, frame: PhoneScreenFrame?, history: [PhoneVisionStep],
                                 schema: Data, configuration: Configuration,
                                 instructionText: String = PhonePlannerContext.instructions) async throws -> Data {
+        let prepared = try prepare(frame: frame, history: history, schema: schema, configuration: configuration,
+            instructionText: instructionText)
+        return try await prepared.response(prompt: prompt)
+    }
+
+    private static func prepare(frame: PhoneScreenFrame?, history: [PhoneVisionStep], schema: Data,
+                                configuration: Configuration, instructionText: String) throws -> Prepared {
         try Task.checkCancellation()
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent("shortreel-codex-\(UUID().uuidString)", isDirectory: true)
         try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: directory) }
+        var transferred = false
+        defer { if !transferred { try? files.removeItem(at: directory) } }
         func write(_ data: Data, name: String) throws -> URL {
             let url = directory.appendingPathComponent(name)
             guard files.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
@@ -114,22 +131,45 @@ enum CodexPhonePlanner {
         let arguments = try arguments(directory: directory, instructions: instructions, schema: schemaURL,
                                       output: output, images: imageURLs, model: configuration.model)
         let environment = PhonePlannerProcess.environment(configuration.environment, executable: configuration.executable, authenticationKeys: ["CODEX_HOME"])
-        let result = try await PhonePlannerProcess.run(executable: configuration.executable, arguments: arguments,
-            directory: directory, input: Data((prompt + (labels.isEmpty ? "" : "\nAttached images, in order:\n" + labels.joined(separator: "\n"))).utf8),
-            environment: environment, timeout: configuration.timeout, maximumOutputBytes: 1_000_000)
-        try Task.checkCancellation()
-        guard result.exitCode == 0 else {
-            throw PhoneVisionError.unavailable("The Codex CLI exited with status \(result.exitCode). Run ‘codex login’ and check that ‘codex exec’ works in Terminal. A current Codex CLI is required.")
+        let channel = try PhonePlannerProcess.prepare(executable: configuration.executable, arguments: arguments,
+            directory: directory, environment: environment, timeout: configuration.timeout)
+        transferred = true
+        let suffix = labels.isEmpty ? "" : "\nAttached images, in order:\n" + labels.joined(separator: "\n")
+        return Prepared(channel: channel, output: output, suffix: suffix)
+    }
+
+    final class Prepared: Sendable {
+        private let channel: PhonePlannerProcess.Channel
+        private let output: URL
+        private let suffix: String
+
+        fileprivate init(channel: PhonePlannerProcess.Channel, output: URL, suffix: String) {
+            self.channel = channel
+            self.output = output
+            self.suffix = suffix
         }
-        guard let handle = try? FileHandle(forReadingFrom: output) else {
-            throw PhoneVisionError.invalidDecision("Codex returned no final phone decision.")
+
+        deinit {
+            channel.close()
+            try? FileManager.default.removeItem(at: output.deletingLastPathComponent())
         }
-        defer { try? handle.close() }
-        let data = try handle.read(upToCount: 65_537) ?? Data()
-        guard !data.isEmpty, data.count <= 65_536 else {
-            throw PhoneVisionError.invalidDecision("Codex returned an empty or oversized phone decision.")
+
+        func response(prompt: String) async throws -> Data {
+            let result = try await channel.request(Data((prompt + suffix).utf8))
+            try Task.checkCancellation()
+            guard result.exitCode == 0 else {
+                throw PhoneVisionError.unavailable("The Codex CLI exited with status \(result.exitCode). Run ‘codex login’ and check that ‘codex exec’ works in Terminal. A current Codex CLI is required.")
+            }
+            guard let handle = try? FileHandle(forReadingFrom: output) else {
+                throw PhoneVisionError.invalidDecision("Codex returned no final phone decision.")
+            }
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: 65_537) ?? Data()
+            guard !data.isEmpty, data.count <= 65_536 else {
+                throw PhoneVisionError.invalidDecision("Codex returned an empty or oversized phone decision.")
+            }
+            return data
         }
-        return data
     }
 
     static func arguments(directory: URL, instructions: URL, schema: URL, output: URL, images: [URL], model: String = defaultModel) throws -> [String] {
@@ -143,8 +183,7 @@ enum CodexPhonePlanner {
                     "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"low\"",
                     "-c", "model_instructions_file=\(instructionPath)", "-c", "project_doc_max_bytes=0",
                     "-c", "web_search=\"disabled\""]
-        for feature in ["shell_tool", "unified_exec", "shell_snapshot", "apps", "plugins", "hooks", "multi_agent",
-                        "browser_use", "computer_use", "image_generation", "memories", "skill_search"] {
+        for feature in disabledFeatures {
             args += ["--disable", feature]
         }
         args += ["--enable", "skip_host_skill_discovery"]

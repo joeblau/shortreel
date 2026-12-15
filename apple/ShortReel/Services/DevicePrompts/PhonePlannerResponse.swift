@@ -51,7 +51,7 @@ enum PhonePlannerResponse {
         return coordinates.map { $0.value / $0.extent }
     }
 
-    static func schema(inspectOnly: Bool) throws -> Data {
+    static func schema(inspectOnly: Bool, questions: [PhoneTransactionQuestion] = [], allowHome: Bool = false) throws -> Data {
         func object(_ properties: [String: Any]) -> [String: Any] {
             ["type": "object", "properties": properties, "required": properties.keys.sorted(), "additionalProperties": false]
         }
@@ -64,6 +64,7 @@ enum PhonePlannerResponse {
             "appCardsVisible": ["type": "boolean"], "evidence": text,
             "checkEvidence": ["type": ["string", "null"], "maxLength": 180],
             "keyboardVisible": ["type": ["boolean", "null"]],
+            "nextObservationSeconds": ["type": ["number", "null"], "minimum": 0.25, "maximum": 10],
             "video": ["anyOf": [object([
                 "creator": text, "caption": text,
                 "progress": ["type": ["number", "null"], "minimum": 0, "maximum": 1],
@@ -73,8 +74,37 @@ enum PhonePlannerResponse {
                 "followButtonVisible": ["type": ["boolean", "null"]]
             ]), ["type": "null"]]]
         ])]
+        if !questions.isEmpty {
+            guard inspectOnly, questions.count <= 8, Set(questions.map(\.id)).count == questions.count else {
+                throw invalid("distinct semantic questions")
+            }
+            var answers: [String: Any] = [:]
+            for question in questions {
+                guard !question.id.isEmpty, !question.options.isEmpty,
+                      Set(question.options.map(\.id)).count == question.options.count else { throw invalid("distinct answer options") }
+                var fields: [String: Any] = [
+                    "selected": ["anyOf": [["type": "string", "enum": question.options.map(\.id)], ["type": "null"]]],
+                    "evidence": ["type": "string", "maxLength": 300]
+                ]
+                if question.expectedText != nil {
+                    fields["textReadback"] = ["type": ["string", "null"], "maxLength": 500,
+                        "description": "Verbatim value visible INSIDE the search field, excluding placeholder, icons and suggestions. Empty string for an empty field, null if unreadable. Never copy expectedText unless actually visible in that field."]
+                }
+                if let inputs = question.inputs, !inputs.isEmpty {
+                    fields["input"] = ["anyOf": [object([
+                        "branch": ["type": "string", "enum": inputs.keys.sorted()],
+                        "x": ["type": "number", "minimum": 0, "maximum": 1],
+                        "y": ["type": "number", "minimum": 0, "maximum": 1],
+                        "endX": ["type": ["number", "null"], "minimum": 0, "maximum": 1],
+                        "endY": ["type": ["number", "null"], "minimum": 0, "maximum": 1]
+                    ]), ["type": "null"]]]
+                }
+                answers[question.id] = object(fields)
+            }
+            properties["answers"] = object(answers)
+        }
         if !inspectOnly {
-            properties["decision"] = ["anyOf": Kind.allCases.filter { $0 != .home }.map { kind in
+            properties["decision"] = ["anyOf": Kind.allCases.filter { allowHome || $0 != .home }.map { kind in
                 var fields: [String: Any] = ["kind": ["type": "string", "enum": [kind.rawValue]], "reason": text]
                 for field in kind.fields {
                     switch field {
@@ -91,12 +121,51 @@ enum PhonePlannerResponse {
         return try JSONSerialization.data(withJSONObject: object(properties), options: [.sortedKeys])
     }
 
-    static func observation(from data: Data) throws -> PhoneScreenObservation {
-        let root = try object(data, keys: ["screen"])
-        return try screen(root["screen"])
+    static func observation(from data: Data, questions: [PhoneTransactionQuestion] = [], frameID: UUID? = nil) throws -> PhoneScreenObservation {
+        let root = try object(data, keys: questions.isEmpty ? ["screen"] : ["screen", "answers"])
+        var observation = try screen(root["screen"])
+        if !questions.isEmpty {
+            guard let frameID, let answers = root["answers"] as? [String: Any],
+                  Set(answers.keys) == Set(questions.map(\.id)),
+                  Set(questions.map(\.id)).count == questions.count else { throw invalid("one answer per semantic question") }
+            observation.semanticDecisions = try questions.map { question in
+                let grounded = question.inputs?.isEmpty == false
+                var keys: Set<String> = grounded ? ["selected", "evidence", "input"] : ["selected", "evidence"]
+                if question.expectedText != nil { keys.insert("textReadback") }
+                guard let value = answers[question.id] as? [String: Any],
+                      Set(value.keys) == keys,
+                      value["selected"] is String || value["selected"] is NSNull,
+                      let evidence = value["evidence"] as? String,
+                      !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, evidence.count <= 300 else {
+                    throw invalid("a supported selection or null, with visible evidence")
+                }
+                let selected = value["selected"] as? String
+                if question.expectedText != nil {
+                    guard value["textReadback"] is NSNull || (value["textReadback"] as? String).map({ $0.count <= 500 }) == true else {
+                        throw invalid("the visible field text or null")
+                    }
+                }
+                guard selected.map({ id in question.options.contains { $0.id == id } }) ?? true else {
+                    throw invalid("an offered semantic option")
+                }
+                var input: PhoneGroundedInput?
+                if grounded, !(value["input"] is NSNull) {
+                    guard selected != nil, let fields = value["input"] as? [String: Any],
+                          Set(fields.keys) == ["branch", "x", "y", "endX", "endY"],
+                          let parsed = try? JSONDecoder().decode(PhoneGroundedInput.self, from: JSONSerialization.data(withJSONObject: fields)),
+                          let command = question.inputs?[parsed.branch],
+                          (try? parsed.decision(for: command)) != nil else { throw invalid("a permitted input on the current image") }
+                    try checkNavigation(parsed.decision(for: command), observation: observation, goal: command.locatorRequest)
+                    input = parsed
+                }
+                return .init(frameID: frameID, question: question, answer: .init(selected: selected, evidence: evidence, input: input,
+                    textReadback: value["textReadback"] as? String))
+            }
+        }
+        return observation
     }
 
-    static func decision(from data: Data, goal: String, imageSize: CGSize? = nil) throws -> PhoneVisionDecision {
+    static func decision(from data: Data, goal: String, imageSize: CGSize? = nil, allowHome: Bool = false) throws -> PhoneVisionDecision {
         let root = try object(data, keys: ["screen", "decision"])
         let observation = try screen(root["screen"])
         guard let value = root["decision"] as? [String: Any],
@@ -136,7 +205,7 @@ enum PhonePlannerResponse {
         }
         do { _ = try decision.validated() }
         catch { throw invalid("an action within the phone input limits") }
-        try checkNavigation(decision, observation: observation, goal: goal)
+        try checkNavigation(decision, observation: observation, goal: goal, allowHome: allowHome)
         return decision
     }
 
@@ -150,10 +219,11 @@ enum PhonePlannerResponse {
 
     private static func screen(_ value: Any?) throws -> PhoneScreenObservation {
         guard let value = value as? [String: Any],
-              Set(value.keys).isSubset(of: ["state", "appCardsVisible", "evidence", "checkEvidence", "keyboardVisible", "video"]),
+              Set(value.keys).isSubset(of: ["state", "appCardsVisible", "evidence", "checkEvidence", "keyboardVisible", "video", "nextObservationSeconds"]),
               let screen = try? JSONDecoder().decode(PhoneScreenObservation.self, from: JSONSerialization.data(withJSONObject: value)),
               !screen.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, screen.evidence.count <= 600,
               screen.appCardsVisible == (screen.state == .appSwitcher),
+              screen.nextObservationSeconds.map({ $0.isFinite && (0.25...10).contains($0) }) ?? true,
               screen.checkEvidence.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= 180 }) ?? true,
               screen.video?.isValid ?? true else {
             throw invalid("a consistent screen observation with visible evidence")
@@ -161,8 +231,8 @@ enum PhonePlannerResponse {
         return screen
     }
 
-    private static func checkNavigation(_ decision: PhoneVisionDecision, observation: PhoneScreenObservation, goal: String) throws {
-        if case .action(.home, _) = decision {
+    private static func checkNavigation(_ decision: PhoneVisionDecision, observation: PhoneScreenObservation, goal: String, allowHome: Bool = false) throws {
+        if case .action(.home, _) = decision, !allowHome {
             throw invalid("a tap on the visible AssistiveTouch button, then its Home control on the next screenshot, instead of a Home swipe")
         }
         if observation.state == .appSwitcher, case .action(.press(.appSwitcher), _) = decision { throw invalid("an action inside the already open App Switcher") }

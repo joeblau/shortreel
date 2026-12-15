@@ -73,12 +73,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the Profile tab at the bottom right. The @username appears under the display name at the top of the profile.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -101,15 +101,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -455,19 +455,19 @@
             "retriesUncertainSubmission": false,
             "resumesInterruptedRun": false
           },
-          "successCase": "one comment visible under the persona's handle beneath the watched video; checkpoint confirmed",
+          "successCase": "one comment visible under the verified account handle beneath the watched video; checkpoint confirmed",
           "steps": [
             {
               "id": "account",
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the Profile tab at the bottom right. The @username appears under the display name at the top of the profile.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -490,15 +490,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -801,7 +801,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact comment is visible under the persona's handle",
+                "the exact comment is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -860,12 +860,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the Profile tab at the bottom right. The @username appears under the display name at the top of the profile.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -888,15 +888,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -1011,7 +1011,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact post is visible under the persona's handle",
+                "the exact post is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -1050,7 +1050,7 @@
     },
     "Instagram": {
       "app": "Instagram",
-      "accountLocation": "Tap the profile avatar tab at the bottom right. The username appears at the top of the profile page.",
+      "accountLocation": "Tap the profile avatar tab at the bottom right. If the header username is truncated, open its dropdown and read the full username on the selected account row, then close the dropdown without switching accounts.",
       "usesVideo": true,
       "activities": {
         "watch": {
@@ -1076,12 +1076,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
-                "Tap the profile avatar tab at the bottom right. The username appears at the top of the profile page.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "Tap the profile avatar tab at the bottom right. If the header username is truncated, open its dropdown and read the full username on the selected account row, then close the dropdown without switching accounts.",
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -1104,15 +1104,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -1135,7 +1135,7 @@
                 "app foreground"
               ],
               "successCriteria": [
-                "Search Instagram; submit; open the Reels results; Reel thumbnails visible",
+                "Search Instagram and submit; select Reels when visible, otherwise use video thumbnails in For you results; Profiles or Accounts are valid tab labels",
                 "OCR shows the typed 1–2 word niche query in the search field"
               ],
               "allowedActions": [
@@ -1183,7 +1183,7 @@
                 "results visible"
               ],
               "successCriteria": [
-                "a top-row Reel's full-screen player is playing (not a thumbnail preview or Story)"
+                "a top-row Reel or video's full-screen player is playing (not a photo, carousel, thumbnail preview, or Story)"
               ],
               "allowedActions": [
                 "tap",
@@ -1202,7 +1202,7 @@
                 {
                   "id": "opened-account-or-ad",
                   "detection": "player absent; profile header or 'Sponsored'/'Ad' label visible",
-                  "recovery": "press back / AssistiveTouch Home, reopen results, pick the next top-row thumbnail",
+                  "recovery": "return to the current results with the observed back control and pick the next video thumbnail; keep the query and verified account",
                   "observable": true,
                   "visible": "Sponsored or Learn more, or a profile with Following, Followers, subscribers, and Follow, Message, or Subscribe.",
                   "ocrRule": "^(sponsored|promoted|ad)$|^ad\\s*[·•]|^([0-9][0-9.,]*[kmb]? )?followers$|\\b[0-9][0-9.,]*[kmb]? subscribers\\b",
@@ -1333,19 +1333,19 @@
             "retriesUncertainSubmission": false,
             "resumesInterruptedRun": false
           },
-          "successCase": "one comment visible under the persona's handle on the watched Reel; checkpoint confirmed",
+          "successCase": "one comment visible under the verified account handle on the watched Reel; checkpoint confirmed",
           "steps": [
             {
               "id": "account",
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
-                "Tap the profile avatar tab at the bottom right. The username appears at the top of the profile page.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "Tap the profile avatar tab at the bottom right. If the header username is truncated, open its dropdown and read the full username on the selected account row, then close the dropdown without switching accounts.",
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -1368,15 +1368,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -1631,7 +1631,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact comment is visible under the persona's handle",
+                "the exact comment is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -1689,12 +1689,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
-                "Tap the profile avatar tab at the bottom right. The username appears at the top of the profile page.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "Tap the profile avatar tab at the bottom right. If the header username is truncated, open its dropdown and read the full username on the selected account row, then close the dropdown without switching accounts.",
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -1717,15 +1717,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -1841,7 +1841,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact post is visible under the persona's handle",
+                "the exact post is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -1906,12 +1906,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the You tab at the bottom right. The channel name and @handle appear at the top of the page.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -1934,15 +1934,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -2163,19 +2163,19 @@
             "retriesUncertainSubmission": false,
             "resumesInterruptedRun": false
           },
-          "successCase": "one comment visible under the persona's handle on the watched Short; checkpoint confirmed",
+          "successCase": "one comment visible under the verified account handle on the watched Short; checkpoint confirmed",
           "steps": [
             {
               "id": "account",
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the You tab at the bottom right. The channel name and @handle appear at the top of the page.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -2198,15 +2198,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -2462,7 +2462,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact comment is visible under the persona's handle",
+                "the exact comment is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -2520,12 +2520,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the You tab at the bottom right. The channel name and @handle appear at the top of the page.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -2548,15 +2548,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -2672,7 +2672,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact post is visible under the persona's handle",
+                "the exact post is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -2737,12 +2737,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the account avatar at the top left to open the side menu. The display name and @handle appear at the top of the menu.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -2765,15 +2765,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -2974,19 +2974,19 @@
             "retriesUncertainSubmission": false,
             "resumesInterruptedRun": false
           },
-          "successCase": "one reply visible under the persona's handle beneath the read post; checkpoint confirmed",
+          "successCase": "one reply visible under the verified account handle beneath the read post; checkpoint confirmed",
           "steps": [
             {
               "id": "account",
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the account avatar at the top left to open the side menu. The display name and @handle appear at the top of the menu.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -3009,15 +3009,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -3271,7 +3271,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact comment is visible under the persona's handle",
+                "the exact comment is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -3329,12 +3329,12 @@
               "title": "Verify account",
               "preconditions": [
                 "app foreground (screen.state == foregroundApp)",
-                "persona.handle non-empty (WarmUpConfiguration.hasHandle)"
+                "Account handle supplied for this task (WarmUpConfiguration.hasHandle)"
               ],
               "successCriteria": [
                 "Tap the account avatar at the top left to open the side menu. The display name and @handle appear at the top of the menu.",
-                "OCR shows '@' + persona.handle (case-insensitive) in the profile header on the CURRENT frame",
-                "no sign-in / account-picker surface visible"
+                "A complete OCR username from the own profile or selected account row matches the task account handle exactly (case-insensitive)",
+                "no sign-in surface; any username dropdown has been closed without switching accounts"
               ],
               "allowedActions": [
                 "tap",
@@ -3357,15 +3357,15 @@
                 },
                 {
                   "id": "handle-mismatch",
-                  "detection": "own-profile markers visible and the header OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != persona.handle",
+                  "detection": "own-profile or selected-account markers visible and a complete, untruncated OCR handle (confidence >= 0.85, case-insensitive, '@' stripped) != the task account handle",
                   "recovery": "needsInput with both handles in the message",
                   "terminal": true,
                   "observable": false
                 },
                 {
                   "id": "handle-unreadable",
-                  "detection": "profile visible but no '@' token with confidence >= 0.6 after 3 fresh frames",
-                  "recovery": "one AssistiveTouch Home, reopen app, retry profile navigation once; then needsInput",
+                  "detection": "profile or account dropdown visible but no complete current-account username can be verified after 3 fresh frames",
+                  "recovery": "recheck the current app and profile; for a truncated Instagram header, read the selected row in the username dropdown without switching accounts; then needsInput",
                   "observable": false
                 },
                 {
@@ -3480,7 +3480,7 @@
                 "cursor.submissionSent == true"
               ],
               "successCriteria": [
-                "the exact post is visible under the persona's handle",
+                "the exact post is visible under the verified account handle",
                 "checkpoint state == confirmed"
               ],
               "allowedActions": [
@@ -3638,7 +3638,7 @@
       "id": "TASK-8",
       "title": "Local OCR account check",
       "status": "done",
-      "outcome": "The account step compares the OCR'd '@' token to persona.handle on the Mac; the planner only navigates to the profile.",
+      "outcome": "The account step compares the OCR'd '@' token to the task account handle on the Mac; the planner only navigates to the profile.",
       "files": [
         "ShortReel/Services/DevicePrompts/WarmUpAccountClassifier.swift",
         "ShortReel/Services/DevicePrompts/PhoneVisualRunner.swift",

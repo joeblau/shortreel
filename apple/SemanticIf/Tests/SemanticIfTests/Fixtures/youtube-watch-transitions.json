@@ -40,6 +40,30 @@
     "state" : "A search field at the top shows Search YouTube with recent searches below and the keyboard open."
   },
   {
+    "expected" : "focused",
+    "id" : "search.field",
+    "options" : [
+      {
+        "description" : "The search field already contains exactly latte art, with suggestions below. Read the field itself, not a suggestion.",
+        "id" : "entered"
+      },
+      {
+        "description" : "The search field is focused and empty (placeholder text is not a query), with the keyboard open.",
+        "id" : "empty"
+      },
+      {
+        "description" : "A focused search field containing text different from latte art, with the keyboard open.",
+        "id" : "focused"
+      },
+      {
+        "description" : "None of the listed conditions is clearly supported by the current evidence.",
+        "id" : "unknown"
+      }
+    ],
+    "question" : "Does the field already contain exactly latte art, or is it empty, different, or unfocused?",
+    "state" : "A search field at the top shows Search YouTube with recent searches below and the keyboard open."
+  },
+  {
     "expected" : "player",
     "id" : "advance.player",
     "options" : [

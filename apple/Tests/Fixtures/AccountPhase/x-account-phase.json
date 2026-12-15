@@ -16,33 +16,27 @@
         {
           "command" : {
             "destination" : "",
-            "kind" : "home",
+            "kind" : "press",
             "seconds" : 0,
-            "value" : ""
+            "value" : "assistiveTouch"
           },
-          "condition" : "An app is open.",
-          "expected" : "The Home Screen and Dock are visible.",
-          "expectedScreen" : "home",
+          "condition" : "An app or the App Switcher is open.",
+          "expected" : "The AssistiveTouch menu with its Home control is visible.",
+          "expectedScreen" : "assistiveTouch",
           "id" : "app",
-          "next" : "launcher",
+          "next" : "homeMenu",
           "requiredScreens" : [
-            "foregroundApp"
+            "foregroundApp",
+            "appSwitcher"
           ]
         },
         {
-          "command" : {
-            "destination" : "",
-            "kind" : "home",
-            "seconds" : 0,
-            "value" : ""
-          },
-          "condition" : "The App Switcher is open.",
-          "expected" : "The Home Screen and Dock are visible.",
-          "expectedScreen" : "home",
-          "id" : "switcher",
-          "next" : "launcher",
+          "condition" : "The AssistiveTouch menu is open.",
+          "expected" : "",
+          "id" : "menu",
+          "next" : "homeMenu",
           "requiredScreens" : [
-            "appSwitcher"
+            "assistiveTouch"
           ]
         },
         {
@@ -76,6 +70,42 @@
       "id" : "start",
       "maximumVisits" : 3,
       "question" : "Which screen is visible on the iPhone?"
+    },
+    {
+      "branches" : [
+        {
+          "condition" : "The Home Screen and Dock are visible.",
+          "expected" : "",
+          "id" : "home",
+          "next" : "launcher",
+          "requiredScreens" : [
+            "home"
+          ]
+        },
+        {
+          "command" : {
+            "destination" : "",
+            "kind" : "tap",
+            "seconds" : 0,
+            "value" : "The Home control inside the open AssistiveTouch menu; never an app's Home tab or the floating menu button"
+          },
+          "condition" : "The AssistiveTouch menu has a visible Home control.",
+          "expected" : "The Home Screen and Dock are visible.",
+          "expectedScreen" : "home",
+          "id" : "menu",
+          "next" : "launcher",
+          "requiredScreens" : [
+            "assistiveTouch"
+          ]
+        }
+      ],
+      "id" : "homeMenu",
+      "maximumVisits" : 3,
+      "question" : "Is the AssistiveTouch menu's Home control visible, or is the Home Screen already visible?",
+      "requiredScreens" : [
+        "assistiveTouch",
+        "home"
+      ]
     },
     {
       "app" : "X",

@@ -4,6 +4,7 @@ import Foundation
 enum HIDPointerDrag {
     static func run(from start: NormalizedPoint, to end: NormalizedPoint,
                     duration: Double, pressDuration: Double, holdDuration: Double,
+                    prePressSettle: Double = 0.08,
                     send: (Bool, NormalizedPoint) throws -> Void,
                     sleep: (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) async throws {
         var pressed = false
@@ -11,7 +12,7 @@ enum HIDPointerDrag {
         defer { if pressed { try? send(false, lastPoint) } }
         try Task.checkCancellation()
         try send(false, start)
-        try await sleep(0.08)
+        if prePressSettle > 0 { try await sleep(prePressSettle) }
         try Task.checkCancellation()
         try send(true, start)
         pressed = true

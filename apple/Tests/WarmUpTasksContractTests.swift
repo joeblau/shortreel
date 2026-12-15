@@ -197,7 +197,7 @@ enum WarmUpTasksContractTests {
         }
     }
 
-    /// Modes decided from runner state or the structured observation, never offered to Laya.
+    /// Modes decided from runner state or the structured observation, never offered to the LLM.
     static let runnerOwned: Set = ["keyboard-locale", "query-too-long", "search-not-focused", "no-qualifying-result",
         "threshold-unreadable", "stalled-wait-loop", "too-long", "same-item", "already-liked", "like-unverified",
         "already-following", "follow-unverified", "duplicate-tap", "unlabeled-control", "unconfirmed", "media-not-found",
@@ -212,7 +212,7 @@ enum WarmUpTasksContractTests {
                         let label = "\(name).\(kind).\(step.id.rawValue).\(mode.id)"
                         guard let observable = mode.observable else { throw Failure.assertion("\(label): observable is not declared") }
                         try expect(!observable || step.id != .account, "\(label): the account step is classified by WarmUpAccountClassifier")
-                        try expect(!observable || !runnerOwned.contains(mode.id), "\(label): a runner-owned mode is offered to Laya")
+                        try expect(!observable || !runnerOwned.contains(mode.id), "\(label): a runner-owned mode is offered to the LLM")
                         try expect(observable == !(mode.visible ?? "").isEmpty, "\(label): visible text must exist exactly for observable modes")
                         try expect(!observable || mode.terminal != true || mode.ocrRule != nil,
                             "\(label): a terminal observable mode needs an OCR rule before it can stop a run")
@@ -231,15 +231,13 @@ enum WarmUpTasksContractTests {
             "X consume has no player chrome; navigated-away must be read from the screen state")
     }
 
-    final class StubScorer: SemanticIfScoring, @unchecked Sendable {
+    final class StubScorer: SemanticIfEvaluating, @unchecked Sendable {
         let winner: String
         private(set) var rows: [SemanticIfRow] = []
         init(winner: String) { self.winner = winner }
-        func score(_ row: SemanticIfRow) async throws -> SemanticIfResult {
+        func evaluate(_ row: SemanticIfRow) async throws -> SemanticIfResult {
             rows.append(row)
-            let probabilities = Dictionary(uniqueKeysWithValues: row.options.map { ($0.id, $0.id == winner ? 0.9 : 0.1 / Double(row.options.count - 1)) })
-            return SemanticIfResult(score: SemanticIfScore(rowID: row.id, probabilities: probabilities, argmaxOptionID: winner, margin: 0.8,
-                optionLogits: [], inputTokens: 0, forwardSeconds: 0, totalSeconds: 0, promptHash: "stub", peakMemoryBytes: 0))
+            return SemanticIfResult(selected: winner, promptHash: "stub")
         }
     }
 
@@ -259,13 +257,13 @@ enum WarmUpTasksContractTests {
         }
         let posted = ["313 comments", "toptopnonstop99", "Clean breakdown of the entry and stop", "Just now", "marketmike", "Try again next week lol", "Add comment..."]
         let (quiet, idle) = try await classify(verify, posted, winner: "error-banner")
-        try expect(idle.rows.isEmpty && quiet.failureModeID == nil && !quiet.terminal, "A posted comment that mentions trying again reached Laya")
+        try expect(idle.rows.isEmpty && quiet.failureModeID == nil && !quiet.terminal, "A posted comment that mentions trying again reached the LLM")
         let (typed, unused) = try await classify(search, ["latte art", "Cancel", "q", "w", "e"], winner: "search-not-focused")
-        try expect(unused.rows.isEmpty && typed.failureModeID == nil, "Runner-owned search modes were offered to Laya")
+        try expect(unused.rows.isEmpty && typed.failureModeID == nil, "Runner-owned search modes were offered to the LLM")
         let error = ["312 comments", "Couldn’t post comment. Try again.", "Clean breakdown of the entry and stop", "Add comment..."]
         let (banner, scorer) = try await classify(verify, error, winner: "none", screen: "dialog")
         try expect(scorer.rows.isEmpty && banner.failureModeID == "error-banner" && banner.terminal,
-            "A matching error alert was not a terminal mode decided without Laya")
+            "A matching error alert was not a terminal mode decided without the LLM")
         let (blurry, ignored) = try await classify(verify, error, winner: "error-banner", confidence: 0.5)
         try expect(ignored.rows.isEmpty && !blurry.terminal, "Low-confidence OCR stopped a run")
         let unruled = WarmUpStepContract(id: "verifySubmission", title: "Verify", successCriteria: [], failureModes: [
@@ -307,7 +305,7 @@ enum WarmUpTasksContractTests {
         }
         let text = ocr.compactMap { if case .string(let line) = $0 { line } else { nil } }
         try expect(text.count <= WarmUpFailureClassifier.maximumOCRLines && text.reduce(0) { $0 + $1.utf8.count } <= WarmUpFailureClassifier.maximumOCRBytes
-            && text.last == noisy.last && text.first == noisy.first, "OCR evidence exceeded Laya's input or dropped the matching line")
+            && text.last == noisy.last && text.first == noisy.first, "OCR evidence exceeded the LLM's input or dropped the matching line")
     }
 
     /// Every watch step's budget covers the shortest route to $done through its bundled template, once that template exists.

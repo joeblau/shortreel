@@ -29,7 +29,7 @@ enum WarmUpAccountClassifierTests {
         }
     }
 
-    final class StubScorer: SemanticIfScoring, @unchecked Sendable {
+    final class StubScorer: SemanticIfEvaluating, @unchecked Sendable {
         let winner: String
         let winnerP: Double
         private(set) var rows: [SemanticIfRow] = []
@@ -39,22 +39,15 @@ enum WarmUpAccountClassifierTests {
             self.winnerP = winnerP
         }
 
-        func score(_ row: SemanticIfRow) async throws -> SemanticIfResult {
+        func evaluate(_ row: SemanticIfRow) async throws -> SemanticIfResult {
             rows.append(row)
-            let losers = row.options.map(\.id).filter { $0 != winner }
-            var probabilities = [winner: winnerP]
-            for loser in losers { probabilities[loser] = (1 - winnerP) / Double(losers.count) }
-            let runnerUp = probabilities.values.sorted(by: >).dropFirst().first ?? 0
-            return SemanticIfResult(score: SemanticIfScore(
-                rowID: row.id, probabilities: probabilities, argmaxOptionID: winner,
-                margin: winnerP - runnerUp, optionLogits: [], inputTokens: 0,
-                forwardSeconds: 0, totalSeconds: 0, promptHash: "stub-\(winner)", peakMemoryBytes: 0))
+            return SemanticIfResult(selected: winnerP < 0.5 ? nil : winner, promptHash: "stub-\(winner)")
         }
     }
 
     static func main() async throws {
         try await goldenFixtures()
-        try await belowMarginIsUnreadable()
+        try await abstentionIsUnreadable()
         try rowContract()
         try await unknownOptionThrows()
         try observedHandleNormalization()
@@ -62,6 +55,7 @@ enum WarmUpAccountClassifierTests {
         try await emptyProfileUsesVisualEvidence()
         try await nonProfileHandlesNeverMismatch()
         try await networkHandleLayouts()
+        try await instagramTruncationAndDropdown()
         print("Warm-up account classifier tests passed (including the reported empty TikTok profile)")
     }
 
@@ -82,17 +76,17 @@ enum WarmUpAccountClassifierTests {
                 handle: fixture.handle, scorer: scorer)
             try expect(decision.outcome.rawValue == fixture.outcome, "\(name): verdict \(decision.outcome) != \(fixture.outcome)")
             if fixture.ownProfile {
-                try expect(scorer.rows.isEmpty && decision.promptHash.isEmpty && decision.margin > decision.threshold,
-                    "\(name): own-profile OCR still asked Laya for the surface")
+                try expect(scorer.rows.isEmpty && decision.promptHash.isEmpty,
+                    "\(name): own-profile OCR still asked the LLM for the surface")
                 continue
             }
             try expect(decision.promptHash == "stub-\(surface)", "\(name): prompt hash not journaled")
-            try expect(decision.probabilities.count == 3 && decision.margin > decision.threshold,
+            try expect(decision.probabilities == nil && decision.margin == nil && decision.threshold == nil,
                 "\(name): readout diagnostics missing")
             let row = try scorer.rows.first ?? { throw Failure.assertion("\(name): scorer never called") }()
             try expect(row.id == "warmup.account.\(fixture.platform.lowercased())", "\(name): row id drifted")
-            try expect(row.question == LayaAccountPrompt.question, "\(name): question drifted")
-            try expect(row.options.map(\.id) == LayaAccountPrompt.options.map(\.id), "\(name): option order drifted")
+            try expect(row.question == AccountScreenPrompt.question, "\(name): question drifted")
+            try expect(row.options.map(\.id) == AccountScreenPrompt.options.map(\.id), "\(name): option order drifted")
             guard case .string(let state) = row.state else { throw Failure.assertion("Malformed state") }
             let texts = state.components(separatedBy: "\n")
             let expectedOrder = fixture.regions
@@ -106,14 +100,14 @@ enum WarmUpAccountClassifierTests {
         }
     }
 
-    static func belowMarginIsUnreadable() async throws {
+    static func abstentionIsUnreadable() async throws {
         let fixture = try loadFixture("tiktok-matches")
         let scorer = StubScorer(winner: "profile", winnerP: 0.34)
         let decision = try await WarmUpAccountClassifier.classify(regions: fixture.textRegions.filter { $0.text != "Profile" },
             platform: fixture.platform, accountLocation: "test account location",
             handle: fixture.handle, scorer: scorer)
-        try expect(decision.outcome == .unreadable, "Below-margin score did not route to the unreadable recovery")
-        try expect(decision.margin < decision.threshold, "Margin diagnostics lost")
+        try expect(decision.outcome == .unreadable, "LLM abstention did not route to the unreadable recovery")
+        try expect(decision.margin == nil && decision.threshold == nil, "LLM decision fabricated confidence scores")
     }
 
     static func rowContract() throws {
@@ -121,7 +115,7 @@ enum WarmUpAccountClassifierTests {
             accountLocation: "Tap the Profile tab.", handle: "janedoe", ocrText: ["@janedoe"])
         try SemanticIfPrompt.validate(row.decision)
         try expect(row.options.count <= 16, "More than 16 options")
-        try expect(row.options == LayaAccountPrompt.options, "Screen classification options drifted")
+        try expect(row.options == AccountScreenPrompt.options, "Screen classification options drifted")
         do {
             _ = try WarmUpAccountClassifier.options(failureModes: [])
             throw Failure.assertion("Missing contract failure modes built a row anyway")
@@ -173,8 +167,8 @@ enum WarmUpAccountClassifierTests {
                 platform: "TikTok", accountLocation: "profile", handle: "janedoe", scorer: StubScorer(winner: surface))
             try expect(result.outcome == expected, "Exact identity guard failed: \(result.outcome) != \(expected)")
         }
-        try expect(LayaAccountPrompt.handles(in: "mail@janedoe.com").isEmpty, "Email address became a handle")
-        try expect(LayaAccountPrompt.handles(in: "@joe-blau • View channel") == ["joe-blau"], "Hyphenated handle was truncated")
+        try expect(AccountScreenPrompt.handles(in: "mail@janedoe.com").isEmpty, "Email address became a handle")
+        try expect(AccountScreenPrompt.handles(in: "@joe-blau • View channel") == ["joe-blau"], "Hyphenated handle was truncated")
     }
 
     static let nonProfileFixtures = ["tiktok-feed-mention", "instagram-feed-mention", "youtube-shorts-creator", "x-timeline-one-handle"]
@@ -205,7 +199,7 @@ enum WarmUpAccountClassifierTests {
             for surface in ["profile", "signed-out", "unknown"] {
                 let result = try await WarmUpAccountClassifier.classify(regions: live.textRegions, platform: live.platform,
                     accountLocation: "Profile tab", handle: handle, scorer: StubScorer(winner: surface, winnerP: 0.99))
-                try expect(result.outcome == .matches, "The live TikTok profile OCR no longer matches @toptopnonstop99 when Laya reads \(surface)")
+                try expect(result.outcome == .matches, "The live TikTok profile OCR no longer matches @toptopnonstop99 when the LLM reads \(surface)")
             }
         }
     }
@@ -235,5 +229,31 @@ enum WarmUpAccountClassifierTests {
     static func loadFixture(_ name: String) throws -> Fixture {
         let url = URL(fileURLWithPath: "Tests/Fixtures/AccountOCR/\(name).json")
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    }
+
+    static func instagramTruncationAndDropdown() async throws {
+        let profile = try loadFixture("instagram-own-no-at")
+        for clipped in ["toptopnonsto...", "toptopnonsto…", "@toptopnonsto...", "@toptopnonsto…", "toptopnonsto . . ."] {
+            let regions = profile.textRegions.map { region in
+                region.text == "janedoe" ? PhoneSubmissionGuard.TextRegion(text: clipped, confidence: 0.99, bounds: region.bounds) : region
+            }
+            let result = try await WarmUpAccountClassifier.classify(regions: regions, platform: "Instagram",
+                accountLocation: "profile", handle: "toptopnonstop99", scorer: StubScorer(winner: "profile"))
+            try expect(result.outcome == .unreadable, "Truncated username became a mismatch: \(clipped)")
+        }
+        let rows = ["toptopnonsto...", "toptopnonstop99", "another.account", "Add account"].enumerated().map {
+            PhoneSubmissionGuard.TextRegion(text: $0.element, confidence: 0.99,
+                bounds: CGRect(x: 0.2, y: 0.05 + Double($0.offset) * 0.2, width: 0.5, height: 0.03))
+        }
+        for (selected, outcome) in [("row0", WarmUpAccountDecision.Outcome.matches), ("row1", .mismatch), ("unknown", .unreadable)] {
+            let scorer = StubScorer(winner: selected)
+            let result = try await WarmUpAccountClassifier.classify(regions: rows, platform: "Instagram", accountLocation: "dropdown",
+                handle: "@TopTopNonStop99", scorer: scorer, accountPicker: true)
+            try expect(result.outcome == outcome, "The selected dropdown row was not used for the exact account check")
+            try expect(scorer.rows.first?.options.map(\.id) == ["row0", "row1", "unknown"], "A truncated name or Add account became a username")
+        }
+        let clippedOnly = try await WarmUpAccountClassifier.classify(regions: [rows[0]], platform: "Instagram", accountLocation: "dropdown",
+            handle: "toptopnonstop99", scorer: StubScorer(winner: "row0"), accountPicker: true)
+        try expect(clippedOnly.outcome == .unreadable, "A clipped dropdown row was accepted as a full username")
     }
 }

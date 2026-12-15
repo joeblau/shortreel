@@ -27,7 +27,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>ShortReel reads the screen of your USB-connected iPhone so the agent can see the result of each action. macOS exposes this screen as a camera source.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>macOS exposes a USB iPhone as a combined audio and video device. ShortReel opens it to read the phone’s screen; it does not record audio.</string>
+	<string>Use the Mac microphone for voice instructions when you select the microphone button. macOS also requests microphone permission for the USB iPhone screen feed.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe your voice instructions on this Mac to start or update a phone task.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

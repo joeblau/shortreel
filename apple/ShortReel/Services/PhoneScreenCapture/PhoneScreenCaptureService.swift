@@ -10,42 +10,126 @@ import os
 final class PhoneScreenCaptureService {
     private(set) var sources: [PhoneScreenSource] = []
     private(set) var selectedSourceID: String?
-    private(set) var latestFrame: PhoneScreenFrame?
+    private(set) var latestFrame: PhoneScreenPreview?
     private(set) var isRunning = false
     private(set) var isStarting = false
     private(set) var errorMessage: String?
     private(set) var authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
 
     @ObservationIgnored private let engine = PhoneScreenCaptureEngine()
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
+    var streamID: UUID { generation }
+    @ObservationIgnored private let modelFrames = PhoneModelFrameScheduler()
+    @ObservationIgnored private var watchedFrame: UUID?
+    @ObservationIgnored private var motion: PhoneMotionGuard?
+    @ObservationIgnored private var allowedDuringMotion: PhonePromptAction?
+    @ObservationIgnored private var sceneWatch: (@MainActor () -> Void)?
+    var requiresMotionCheck: Bool { motion?.hasMotion == true }
+
+    func setAgentActive(_ active: Bool) {
+        engine.setAgentActive(active)
+        modelFrames.reset(sourceID: active ? selectedSourceID : nil)
+        if !active { unwatch() }
+    }
+
+    func watch(_ frame: PhoneScreenFrame, invalidate: @escaping @MainActor () -> Void) {
+        watchedFrame = frame.id
+        motion = PhoneMotionGuard(frame: frame)
+        allowedDuringMotion = nil
+        sceneWatch = invalidate
+        if let latestFrame, latestFrame.capturedAt > frame.capturedAt { inspect(latestFrame) }
+    }
+
+    private func inspect(_ preview: PhoneScreenPreview) {
+        guard let invalidate = sceneWatch else { return }
+        if motion?.observe(sourceID: preview.sourceID, image: preview.cgImage,
+                           capturedAt: preview.capturedAt, pixels: preview.pixels) != true {
+            unwatch()
+            invalidate()
+        }
+    }
+
+    func unwatch() {
+        sceneWatch = nil
+        watchedFrame = nil
+        motion = nil
+        allowedDuringMotion = nil
+    }
+
+    func permitsMotion(_ frame: PhoneScreenFrame, _ action: PhonePromptAction) -> Bool {
+        guard requiresMotionCheck, isCurrent(frame, action, allowingMotion: true) else { return false }
+        allowedDuringMotion = action
+        return true
+    }
+
+    func targetIsCurrent(_ frame: PhoneScreenFrame, _ action: PhonePromptAction) -> Bool {
+        // Newly detected motion after the runner's semantic check must veto
+        // dispatch unless this action was explicitly cleared for moving media.
+        isCurrent(frame, action, allowingMotion: allowedDuringMotion == action)
+    }
+
+    private func isCurrent(_ frame: PhoneScreenFrame, _ action: PhonePromptAction, allowingMotion: Bool) -> Bool {
+        guard watchedFrame == frame.id, let latestFrame, latestFrame.sourceID == frame.sourceID,
+              latestFrame.capturedAt >= frame.capturedAt,
+              (-0.1...1.5).contains(Date().timeIntervalSince(latestFrame.capturedAt)) else { return false }
+        if requiresMotionCheck {
+            guard allowingMotion, motion?.allows(frame: frame, action: action,
+                                                latestAt: latestFrame.capturedAt) == true else { return false }
+        }
+        return PhoneScreenComparison.targetMatches(frame.cgImage, latestFrame.cgImage, action)
+    }
+
+    private func endObservation() {
+        let invalidate = sceneWatch
+        setAgentActive(false)
+        invalidate?()
+    }
+
     @ObservationIgnored private var waiting: [UUID: FrameWaiter] = [:]
 
     private struct FrameWaiter {
         let after: Date
         let sourceID: String
-        let continuation: CheckedContinuation<PhoneScreenFrame, Error>
+        let continuation: CheckedContinuation<PhoneScreenPreview, Error>
         let timeout: Task<Void, Never>
     }
 
     init() {
-        engine.setEventHandler { [weak self] event in
-            Task { @MainActor [weak self] in self?.receive(event) }
+        // A busy main thread should drop old previews instead of queuing full images
+        // for every connected phone. A failure ends that generation's delivery.
+        let (events, continuation) = AsyncStream.makeStream(
+            of: PhoneScreenCaptureEngine.Event.self, bufferingPolicy: .bufferingNewest(1))
+        engine.setEventHandler { event in continuation.yield(event) }
+        eventTask = Task { [weak self] in
+            for await event in events { self?.receive(event) }
         }
     }
 
-    deinit { engine.shutdown() }
+    deinit {
+        eventTask?.cancel()
+        engine.shutdown()
+    }
+
+    static func discoverSources() async throws -> [PhoneScreenSource] {
+        try await PhoneScreenCaptureEngine.sources()
+    }
 
     func refresh() async throws {
-        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
         do {
-            sources = try await engine.sources()
-            if let selectedSourceID, !sources.contains(where: { $0.id == selectedSourceID }), isRunning {
-                await stop()
-                errorMessage = PhoneScreenCaptureError.sourceUnavailable.localizedDescription
-            }
+            await updateSources(try await Self.discoverSources())
         } catch {
             errorMessage = error.localizedDescription
             throw error
+        }
+    }
+
+    func updateSources(_ inventory: [PhoneScreenSource]) async {
+        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        if sources != inventory { sources = inventory }
+        if let selectedSourceID, !sources.contains(where: { $0.id == selectedSourceID }), isRunning {
+            await stop()
+            errorMessage = PhoneScreenCaptureError.sourceUnavailable.localizedDescription
         }
     }
 
@@ -97,31 +181,62 @@ final class PhoneScreenCaptureService {
     func stop() async {
         generation = UUID()
         isRunning = false
+        endObservation()
         latestFrame = nil
         finishWaiters(throwing: PhoneScreenCaptureError.notRunning)
         await engine.stop()
     }
 
-    func capture(after: Date? = nil) async throws -> PhoneScreenFrame {
+    func capture(after: Date? = nil, settlingFrom before: PhoneScreenFrame? = nil) async throws -> PhoneScreenFrame {
         try Task.checkCancellation()
         guard isRunning, let selectedSourceID else { throw PhoneScreenCaptureError.notRunning }
+        let requestedGeneration = generation
         let barrier = after ?? Date()
-        return try await waitForFrame(sourceID: selectedSourceID, after: barrier)
+        var preview = try await waitForFrame(sourceID: selectedSourceID, after: barrier)
+        if let before {
+            guard before.sourceID == selectedSourceID else { throw PhoneScreenCaptureError.sourceChanged }
+            var pacing = PhoneFramePacing(before: before.cgImage)
+            let end = barrier.addingTimeInterval(PhoneFramePacing.limit)
+            while !pacing.ready(preview.cgImage, elapsed: preview.capturedAt.timeIntervalSince(barrier),
+                                pixels: preview.pixels) {
+                let remaining = end.timeIntervalSinceNow
+                guard remaining > 0 else { break }
+                do {
+                    preview = try await waitForFrame(sourceID: selectedSourceID, after: preview.capturedAt,
+                        timeout: .seconds(min(remaining, PhoneFramePacing.limit)))
+                } catch PhoneScreenCaptureError.frameTimedOut {
+                    // A static display may stop producing frames. We already have a fresh one.
+                    break
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard generation == requestedGeneration, self.selectedSourceID == preview.sourceID else {
+            throw PhoneScreenCaptureError.sourceChanged
+        }
+        let frame = await modelFrames.frame(for: preview)
+        try Task.checkCancellation()
+        guard isRunning, generation == requestedGeneration, self.selectedSourceID == preview.sourceID else {
+            throw PhoneScreenCaptureError.sourceChanged
+        }
+        guard let frame else { throw PhoneScreenCaptureError.runtime("Could not encode the phone screen.") }
+        return frame
     }
 
-    private func waitForFrame(sourceID: String, after barrier: Date) async throws -> PhoneScreenFrame {
+    private func waitForFrame(sourceID: String, after barrier: Date, timeout budget: Duration = .seconds(8)) async throws -> PhoneScreenPreview {
         if let latestFrame, latestFrame.sourceID == sourceID, latestFrame.capturedAt > barrier {
             return latestFrame
         }
         let waiterID = UUID()
-        return try await withTaskCancellationHandler {
+        let requestedGeneration = generation
+        let sample: PhoneScreenPreview = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard !Task.isCancelled else {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
                 let timeout = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    do { try await Task.sleep(for: budget) } catch { return }
                     self?.finishWaiter(waiterID, throwing: PhoneScreenCaptureError.frameTimedOut)
                 }
                 waiting[waiterID] = FrameWaiter(after: barrier, sourceID: sourceID,
@@ -130,6 +245,16 @@ final class PhoneScreenCaptureService {
         } onCancel: {
             Task { @MainActor [weak self] in self?.finishWaiter(waiterID, throwing: CancellationError()) }
         }
+        try Task.checkCancellation()
+        guard generation == requestedGeneration, selectedSourceID == sourceID else {
+            throw PhoneScreenCaptureError.sourceChanged
+        }
+        // While this continuation was waiting for the main actor, another
+        // sample may have arrived. Apply settling to the freshest one.
+        if let latestFrame, latestFrame.sourceID == sourceID, latestFrame.capturedAt > sample.capturedAt {
+            return latestFrame
+        }
+        return sample
     }
 
     private func receive(_ event: PhoneScreenCaptureEngine.Event) {
@@ -138,6 +263,8 @@ final class PhoneScreenCaptureService {
             guard eventGeneration == generation, frame.sourceID == selectedSourceID else { return }
             if let latestFrame, frame.capturedAt <= latestFrame.capturedAt { return }
             latestFrame = frame
+            inspect(frame)
+            modelFrames.observe(frame)
             let ready = waiting.filter { _, waiter in
                 waiter.sourceID == frame.sourceID && frame.capturedAt > waiter.after
             }.map(\.key)
@@ -150,11 +277,10 @@ final class PhoneScreenCaptureService {
             guard eventGeneration == generation else { return }
             generation = UUID()
             isRunning = false
+            endObservation()
             latestFrame = nil
             errorMessage = message
             finishWaiters(throwing: PhoneScreenCaptureError.runtime(message))
-        case .sourcesChanged:
-            Task { try? await refresh() }
         }
     }
 
@@ -171,9 +297,8 @@ final class PhoneScreenCaptureService {
 
 private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     enum Event: Sendable {
-        case frame(PhoneScreenFrame, UUID)
+        case frame(PhoneScreenPreview, UUID)
         case failed(String, UUID)
-        case sourcesChanged
     }
 
     private let queue = DispatchQueue(label: "com.joeblau.shortreel.phone-screen", qos: .userInitiated)
@@ -184,6 +309,12 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
     private var sourceID: String?
     private var generation = UUID()
     private var lastEncodedHostTime = -Double.infinity
+    private var agentActive = false
+    private var previewInterval: TimeInterval { agentActive ? 1.0 / 30.0 : 1.0 / 10.0 }
+
+    func setAgentActive(_ active: Bool) {
+        queue.async { [self] in agentActive = active }
+    }
     private var eventHandler: (@Sendable (Event) -> Void)?
     private var sessionObservers: [NSObjectProtocol] = []
     private var discoveryObservers: [NSObjectProtocol] = []
@@ -202,24 +333,17 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
                             eventHandler?(.failed(PhoneScreenCaptureError.sourceUnavailable.localizedDescription, generation))
                             stopOnQueue()
                         }
-                        eventHandler?(.sourcesChanged)
                     }
                 })
             }
         }
     }
 
-    func sources() async throws -> [PhoneScreenSource] {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { [self] in
-                do {
-                    try enableScreenDevices()
-                    continuation.resume(returning: screenDevices().map {
-                        PhoneScreenSource(id: $0.uniqueID, name: $0.localizedName, deviceUniqueID: $0.uniqueID)
-                    }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
-                } catch { continuation.resume(throwing: error) }
-            }
-        }
+    @concurrent static func sources() async throws -> [PhoneScreenSource] {
+        try enableScreenDevices()
+        return screenDevices().map {
+            PhoneScreenSource(id: $0.uniqueID, name: $0.localizedName, deviceUniqueID: $0.uniqueID)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     func start(sourceID requestedSourceID: String, generation requestedGeneration: UUID) async throws {
@@ -227,8 +351,9 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
             queue.async { [self] in
                 do {
                     stopOnQueue()
-                    try enableScreenDevices()
-                    guard let device = screenDevices().first(where: { $0.uniqueID == requestedSourceID }) else {
+                    try Self.enableScreenDevices()
+                    guard let device = AVCaptureDevice(uniqueID: requestedSourceID), device.isConnected,
+                          Self.isScreenDevice(device) else {
                         throw PhoneScreenCaptureError.sourceUnavailable
                     }
                     let captureSession = AVCaptureSession()
@@ -285,7 +410,7 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
 
     private func stopOnQueue() {
         if session != nil {
-            logger.info("Phone screen stopping after \(self.sampleCount) sample callbacks and \(self.frameCount) encoded frames")
+            logger.info("Phone screen stopping after \(self.sampleCount) sample callbacks and \(self.frameCount) rendered frames")
         }
         output?.setSampleBufferDelegate(nil, queue: nil)
         for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
@@ -320,7 +445,7 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
             })
     }
 
-    private func enableScreenDevices() throws {
+    private static func enableScreenDevices() throws {
         var property = CMIOObjectPropertyAddress(
             mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyAllowScreenCaptureDevices),
             mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
@@ -331,13 +456,16 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
         guard status == noErr else { throw PhoneScreenCaptureError.discoveryFailed(status) }
     }
 
-    private func screenDevices() -> [AVCaptureDevice] {
+    private static func isScreenDevice(_ device: AVCaptureDevice) -> Bool {
+        PhoneScreenSourceIdentity.isEligible(uniqueID: device.uniqueID, manufacturer: device.manufacturer,
+            isExternal: device.deviceType == .external, modelID: device.modelID, isMuxed: device.hasMediaType(.muxed))
+    }
+
+    private static func screenDevices() -> [AVCaptureDevice] {
         var devices: [String: AVCaptureDevice] = [:]
         for mediaType in [AVMediaType.video, .muxed] {
             let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: mediaType, position: .unspecified)
-            for device in discovery.devices where PhoneScreenSourceIdentity.isEligible(
-                uniqueID: device.uniqueID, manufacturer: device.manufacturer, isExternal: device.deviceType == .external,
-                modelID: device.modelID, isMuxed: device.hasMediaType(.muxed)) {
+            for device in discovery.devices where isScreenDevice(device) {
                 devices[device.uniqueID] = device
             }
         }
@@ -360,7 +488,7 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
         }
         let hostClock = CMClockGetHostTimeClock()
         let nowHost = CMClockGetTime(hostClock).seconds
-        guard nowHost - lastEncodedHostTime >= 1.0 / 10.0 else { return }
+        guard nowHost - lastEncodedHostTime >= previewInterval - 0.002 else { return }
         let sampleTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let captureHost = CMSyncConvertTime(sampleTime, from: clock, to: hostClock).seconds
         guard captureHost.isFinite, nowHost.isFinite, captureHost <= nowHost + 0.1 else {
@@ -370,14 +498,17 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
         lastEncodedHostTime = nowHost
         let capturedAt = Date().addingTimeInterval(min(0, captureHost - nowHost))
         autoreleasepool {
-            guard let frame = PhoneScreenFrameEncoder.encode(CIImage(cvPixelBuffer: pixelBuffer),
+            guard var frame = PhoneScreenFrameEncoder.preview(CIImage(cvPixelBuffer: pixelBuffer),
                 using: context, capturedAt: capturedAt, sourceID: sourceID) else {
-                logRejection("JPEG encoding failed")
+                logRejection("Preview rendering failed")
                 return
+            }
+            if agentActive {
+                frame.pixels = PhoneScreenComparison.screenFingerprint(frame.cgImage)
             }
             frameCount += 1
             if frameCount == 1 {
-                logger.info("Phone screen encoded its first frame: \(frame.pixelWidth)x\(frame.pixelHeight), capture age=\(Date().timeIntervalSince(capturedAt))s")
+                logger.info("Phone screen rendered its first frame: \(frame.cgImage.width)x\(frame.cgImage.height), capture age=\(Date().timeIntervalSince(capturedAt))s")
             }
             eventHandler?(.frame(frame, generation))
         }

@@ -128,6 +128,13 @@ struct PhonePlaybackTracker: Sendable {
         return .init(summary: measured + " No completion established. A static, paused, or near-end timer is not a completed viewing.", replayCandidate: false, durationSeconds: current.total, isAdvancing: current.elapsed > previous.elapsed && observedForwardProgress)
     }
 
+    static func hasReadableTimer(_ observation: Observation) -> Bool {
+        observation.regions.filter {
+            $0.confidence >= 0.85 && $0.bounds.minY >= 0.50 && $0.bounds.maxY <= 0.98
+                && $0.bounds.height <= 0.065 && timerPair($0.text) != nil
+        }.count == 1
+    }
+
     private static let controlLabels = ["add comment", "add a comment", "write a comment", "search", "suggested", "for you", "following", "subscribe", "share", "log in", "sign in", "people also"]
 
     private static func timerPair(_ text: String) -> (Int, Int)? {

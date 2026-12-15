@@ -9,9 +9,6 @@ packages:
   FlyingFox:
     url: https://github.com/swhitty/FlyingFox
     from: 0.27.0
-  swift-transformers:
-    url: https://github.com/huggingface/swift-transformers
-    from: 1.3.4
 
 settings:
   base:
@@ -37,9 +34,6 @@ targets:
         buildPhase: resources
       - path: Contracts/x-watch.json
         buildPhase: resources
-      - path: ThirdParty
-        type: folder
-        buildPhase: resources
     info:
       path: ShortReel/Info.plist
       properties:
@@ -54,7 +48,8 @@ targets:
         NSPrincipalClass: NSApplication
         NSBluetoothAlwaysUsageDescription: "ShortReel uses Bluetooth to expose an AssistiveTouch HID controller for paired iPhones."
         NSCameraUsageDescription: "ShortReel reads the screen of your USB-connected iPhone so the agent can see the result of each action. macOS exposes this screen as a camera source."
-        NSMicrophoneUsageDescription: "macOS exposes a USB iPhone as a combined audio and video device. ShortReel opens it to read the phone’s screen; it does not record audio."
+        NSMicrophoneUsageDescription: "Use the Mac microphone for voice instructions when you select the microphone button. macOS also requests microphone permission for the USB iPhone screen feed."
+        NSSpeechRecognitionUsageDescription: "Transcribe your voice instructions on this Mac to start or update a phone task."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.joeblau.shortreel
@@ -69,11 +64,6 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: CoreMediaIO.framework
       - sdk: Vision.framework
-      - sdk: CoreML.framework
-      - package: swift-transformers
-        product: Tokenizers
-      - package: swift-transformers
-        product: Hub
 
   ShortReelRunner:
     type: application

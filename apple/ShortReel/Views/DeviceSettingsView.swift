@@ -19,189 +19,277 @@ struct DeviceSettingsView: View {
     var body: some View {
         if device.isLive {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
                     PhoneScreenView(device: device)
-                        .id(device.persistentModelID)
-
-                    InspectorSection("Connection") {
-                        LabeledContent("Status") {
-                            HStack(spacing: 6) {
-                                if device.connectionState == .pairing {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                } else {
-                                    Circle()
-                                        .fill(device.connectionState.color)
-                                        .frame(width: 8, height: 8)
-                                }
-                                Text(device.connectionState.displayName)
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            if device.isConnected {
-                                Button("Disconnect") {
-                                    deviceManager.disconnect(device)
-                                }
-                                if device.transport == .bluetoothHID {
-                                    Button("Test Pointer Movement") {
-                                        testedDeviceID = device.persistentModelID
-                                        deviceManager.testControl(device)
-                                    }
-                                    .disabled(deviceManager.promptSession(for: device).isRunning)
-                                }
-                            } else {
-                                Button("Connect") {
-                                    deviceManager.connect(device)
-                                }
-                                .disabled(device.connectionState == .pairing)
-                            }
-                        }
-
-                        if let error = deviceManager.connectionErrors[device.identifier] {
-                            Label(error, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
-                                .font(.callout)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        if testedDeviceID == device.persistentModelID {
-                            Text("Check that the pointer moved on this iPhone.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
+                    connection
+                    agentSection
+                    personasSection
+                    InspectorSection("Automation", symbol: "switch.2", collapsible: true) {
+                        automation
                     }
-
-                    InspectorSection("iPhone Runner") {
+                    InspectorSection("iPhone Runner", symbol: "bolt.horizontal", collapsible: true) {
                         Text(deviceManager.phoneRunners.status(for: device.identifier))
-                            .font(.callout)
                             .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Retry Runner") {
+                        Button("Retry Runner", systemImage: "arrow.clockwise") {
                             Task { await deviceManager.phoneRunners.retry(device.identifier) }
                         }
+                        .glassAction()
                         .disabled(deviceManager.promptSession(for: device).isRunning)
                     }
-
-                    InspectorSection("Automation") {
-                        Button("Test App Switcher") {
-                            deviceManager.promptSession(for: device).submit(testAppSwitcher: true)
-                        }
-                        .disabled(!device.isConnected || deviceManager.promptSession(for: device).isRunning
-                            || !deviceManager.promptSession(for: device).canUseScreen)
-                        Text("Sends the App Switcher gesture, then verifies app preview cards on the next screenshot. See Agent for the result.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Set Auto-Lock to Never") {
-                            deviceManager.disableAutoLock(device)
-                        }
-                        .disabled(!device.isConnected || deviceManager.promptSession(for: device).isRunning)
-                        Text("Keeps this iPhone unlocked so its screen and agent stay available. The phone’s Settings app is driven over Bluetooth to change it.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let status = deviceManager.autoLockStatus {
-                            Text(status)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    InspectorSection("Device") {
+                    InspectorSection("Device details", symbol: "info.circle", collapsible: true) {
                         LabeledContent("Model", value: device.modelName)
                         LabeledContent("Connection", value: device.transport.displayName)
-                        LabeledContent(device.transport.identifierLabel) {
-                            Text(device.identifier)
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                        }
                         if let lastSeen = device.lastSeen {
                             LabeledContent("Last connected") {
                                 Text(lastSeen, format: .dateTime.month().day().hour().minute())
                             }
                         }
-                    }
-
-                    InspectorSection("Agents") {
-                        if boundAgents.isEmpty {
-                            Text("No agents are bound to this device.")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(device.transport.identifierLabel)
+                            Text(device.identifier)
+                                .font(.system(.callout, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(boundAgents, id: \.persistentModelID) { persona in
-                                if persona.isLive {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(persona.displayName)
-                                            Text("@\(persona.handle) · \(persona.network.displayName)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Button("Unbind") {
-                                            deviceManager.unbind(persona)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if !otherAgents.isEmpty {
-                            Menu("Bind Agent") {
-                                ForEach(otherAgents, id: \.persistentModelID) { persona in
-                                    if persona.isLive {
-                                        Button(persona.label) {
-                                            deviceManager.bind(device, to: persona)
-                                        }
-                                    }
-                                }
-                            }
-                            .fixedSize()
+                                .textSelection(.enabled)
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 18)
             }
-            .labeledContentStyle(.inspector)
-            .frame(minHeight: 0, maxHeight: .infinity)
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var connection: some View {
+        InspectorSection("Connection", symbol: device.transport.symbolName) {
+            HStack {
+                Text(device.transport.displayName)
+                Spacer()
+                if device.connectionState == .pairing { ProgressView().controlSize(.small) }
+                InspectorStatus(title: device.connectionState.displayName, color: device.connectionState.color)
+            }
+            if device.isConnected {
+                HStack {
+                    if device.transport == .bluetoothHID {
+                        Button("Test Pointer", systemImage: "cursorarrow.motionlines") {
+                            testedDeviceID = device.persistentModelID
+                            deviceManager.testControl(device)
+                        }
+                        .glassAction()
+                        .help("Test pointer movement on this phone")
+                        .disabled(deviceManager.promptSession(for: device).isRunning)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Disconnect") { deviceManager.disconnect(device) }
+                        .glassAction()
+                }
+            } else {
+                Button("Connect") { deviceManager.connect(device) }
+                    .glassAction(primary: true)
+                    .disabled(device.connectionState == .pairing)
+            }
+            if device.transport == .bluetoothHID, device.isConnected {
+                DisclosureGroup("AssistiveTouch") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("On this iPhone, assign button 2 to Open Menu or Home. Start in an app with the menu closed. This test presses button 2 once.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Test Button 2", systemImage: "hand.tap") {
+                            testedDeviceID = device.persistentModelID
+                            deviceManager.testControl(device, menu: true)
+                        }
+                        .glassAction()
+                        .disabled(deviceManager.promptSession(for: device).isRunning || !deviceManager.screenCapture(for: device).isRunning)
+                    }
+                    .padding(.top, 6)
+                }
+            }
+            if let error = deviceManager.connectionErrors[device.identifier] {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+            }
+            if testedDeviceID == device.persistentModelID, let status = deviceManager.controlTestStatus[device.identifier] {
+                Text(status).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var agentSection: some View {
+        @Bindable var manager = deviceManager
+        return InspectorSection("Agent", symbol: "sparkles") {
+            Toggle("Show chain of thought", isOn: $manager.showChainOfThought)
+                .toggleStyle(.switch)
+            let session = manager.promptSession(for: device)
+            if manager.showChainOfThought, let entry = session.activeEntry ?? session.entries.last {
+                ChainOfThoughtSection(entry: entry, thoughtLog: session.thoughtLog)
+                    .id(entry.id)
+            }
+        }
+    }
+
+    private var personasSection: some View {
+        InspectorSection("Personas", symbol: "person.2") {
+            if boundAgents.isEmpty {
+                Text("No preferred personas for this phone.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(boundAgents, id: \.persistentModelID) { persona in
+                HStack(spacing: 10) {
+                    Text(persona.initials)
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 32, height: 32)
+                        .background(Color.accentColor.opacity(0.12), in: Circle())
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(persona.label).fontWeight(.medium)
+                        if !persona.narrative.isEmpty {
+                            Text(persona.narrative)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button("Unassign") { deviceManager.unbind(persona) }
+                        .glassAction()
+                        .controlSize(.small)
+                        .accessibilityLabel("Unassign \(persona.label)")
+                }
+            }
+            if !otherAgents.isEmpty {
+                Menu {
+                    ForEach(otherAgents, id: \.persistentModelID) { persona in
+                        Button(persona.label) { deviceManager.bind(device, to: persona) }
+                    }
+                } label: {
+                    Label("Assign Persona", systemImage: "plus")
+                }
+                .menuStyle(.button)
+                .glassAction()
+            } else if boundAgents.isEmpty {
+                Text("Create one in Personas to assign it here.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var automation: some View {
+        let session = deviceManager.promptSession(for: device)
+        DeviceRunQueueView(session: session)
+        Button("Test App Switcher", systemImage: "rectangle.on.rectangle") {
+            session.submit(testAppSwitcher: true)
+        }
+        .glassAction()
+        .disabled(!device.isConnected || session.isRunning || !session.canUseScreen)
+        Text("Opens the App Switcher and checks the screen for app previews. See Agent for the result.")
+            .foregroundStyle(.secondary)
+        Divider()
+        Button("Set Auto-Lock to Never", systemImage: "lock.open") {
+            deviceManager.disableAutoLock(device)
+        }
+        .glassAction()
+        .disabled(!device.isConnected || session.isRunning)
+        Text("Changes Auto-Lock in iPhone Settings over Bluetooth. The phone will stay unlocked until you lock it.")
+            .foregroundStyle(.secondary)
+        if let status = deviceManager.autoLockStatus[device.identifier] {
+            Text(status)
         }
     }
 }
 
-struct InspectorLabeledContentStyle: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            configuration.label
-                .foregroundStyle(.secondary)
-            configuration.content
-        }
-    }
-}
+struct InspectorStatus: View {
+    let title: String
+    let color: Color
 
-extension LabeledContentStyle where Self == InspectorLabeledContentStyle {
-    static var inspector: InspectorLabeledContentStyle { .init() }
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(title).font(.caption.weight(.medium))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.10), in: Capsule())
+    }
 }
 
 struct InspectorSection<Content: View>: View {
     let title: String
-    @ViewBuilder let content: Content
+    let symbol: String
+    let collapsible: Bool
+    let content: Content
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, symbol: String, collapsible: Bool = false, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.symbol = symbol
+        self.collapsible = collapsible
         self.content = content()
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-            content
+    private var heading: some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
         }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if collapsible {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 10) { content }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 10)
+                } label: {
+                    heading.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .disclosureGroupStyle(InspectorDisclosureStyle())
+            } else {
+                heading
+                content
+            }
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(14)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            shape.fill(Color.primary.opacity(0.045))
+                .overlay { shape.strokeBorder(.primary.opacity(0.08)) }
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+struct InspectorDisclosureStyle: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack {
+                    configuration.label
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 22)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded { configuration.content }
+        }
     }
 }

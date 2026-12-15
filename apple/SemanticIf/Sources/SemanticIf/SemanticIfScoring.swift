@@ -1,7 +1,7 @@
 import Foundation
 
-public protocol SemanticIfScoring: Sendable {
-    func score(_ row: SemanticIfRow) async throws -> SemanticIfResult
+public protocol SemanticIfEvaluating: Sendable {
+    func evaluate(_ row: SemanticIfRow) async throws -> SemanticIfResult
 }
 
 public struct SemanticIfRow: Sendable, Equatable {
@@ -26,64 +26,26 @@ public struct SemanticIfRow: Sendable, Equatable {
     }
 }
 
-public struct SemanticIfScore: Sendable, Equatable {
-    public var rowID: String
-    public var probabilities: [String: Double]
-    public var argmaxOptionID: String
-    public var margin: Double
-    public var optionLogits: [Float]
-    public var inputTokens: Int
-    public var forwardSeconds: Double
-    public var totalSeconds: Double
-    public var promptHash: String
-    public var promptVersion = "laya-coreml-choice-v1"
-    public var peakMemoryBytes: Int
-}
-
 public struct SemanticIfResult: Sendable, Equatable {
     public enum Decision: Sendable, Equatable {
         case option(String)
         case uncertain
     }
-
-    public var rowID: String
-    public var probabilities: [String: Double]
-    public var argmaxOptionID: String
-    public var margin: Double
-    public var threshold: Double
     public var decision: Decision
-    public var score: SemanticIfScore
+    public var evidence: String
+    public var promptHash: String
+    public var selected: String? {
+        if case .option(let id) = decision { id } else { nil }
+    }
 
-    public init(score: SemanticIfScore, threshold: Double = SemanticIfMarginPolicy.defaultThreshold) {
-        self.rowID = score.rowID
-        self.probabilities = score.probabilities
-        self.argmaxOptionID = score.argmaxOptionID
-        self.margin = score.margin
-        self.threshold = threshold
-        self.decision = SemanticIfMarginPolicy.decision(margin: score.margin, argmaxOptionID: score.argmaxOptionID, threshold: threshold)
-        self.score = score
+    public init(selected: String?, evidence: String = "", promptHash: String = "") {
+        self.decision = selected.map(Decision.option) ?? .uncertain
+        self.evidence = evidence
+        self.promptHash = promptHash
     }
 }
 
-public enum SemanticIfMarginPolicy {
-    public static let defaultThreshold = 0.12
-
-    public static func decision(
-        margin: Double,
-        argmaxOptionID: String,
-        threshold: Double = defaultThreshold
-    ) -> SemanticIfResult.Decision {
-        margin >= threshold ? .option(argmaxOptionID) : .uncertain
-    }
-}
-
-public enum SemanticIfScorerBackend: String, Sendable, CaseIterable, Identifiable {
-    case layaCoreML
-    public var id: String { rawValue }
-    public var displayName: String { "Laya Core ML (on this Mac)" }
-}
-
-public enum LayaAccountPrompt {
+public enum AccountScreenPrompt {
     public static let question = "What kind of screen is this?"
     public static let options: [SemanticIfDecision.Option] = [
         .init(id: "profile", description: "A social media profile page showing account information, a username, followers, or videos."),
@@ -111,7 +73,12 @@ public enum LayaAccountPrompt {
         let expression = try! NSRegularExpression(pattern: #"(?<![a-zA-Z0-9_])@([a-zA-Z0-9_.-]{1,40})(?![a-zA-Z0-9_.-])"#)
         let string = text as NSString
         return expression.matches(in: text, range: NSRange(location: 0, length: string.length))
-            .map { string.substring(with: $0.range(at: 1)).lowercased() }
+            .compactMap { match in
+                let token = string.substring(with: match.range(at: 1))
+                let suffix = string.substring(from: NSMaxRange(match.range))
+                guard !isTruncated(token), suffix.range(of: #"^\s*(…|\.\s*\.\s*\.)"#, options: .regularExpression) == nil else { return nil }
+                return token.lowercased()
+            }
     }
 
     /// Handles in the profile header band, never feed captions or creator rows; Instagram shows a bare top-bar username.
@@ -122,9 +89,16 @@ public enum LayaAccountPrompt {
         return header.filter { $0.minY < 0.12 }.compactMap { username(in: $0.text) }
     }
 
-    static func username(in text: String) -> String? {
+    public static func isTruncated(_ text: String) -> Bool {
+        text.contains("…") || text.range(of: #"\.\s*\.\s*\."#, options: .regularExpression) != nil
+    }
+
+    public static func username(in text: String) -> String? {
+        // Keep clipping evidence: stripping punctuation first turns "username..." into a false exact identity.
+        guard !isTruncated(text) else { return nil }
         let name = text.replacingOccurrences(of: #"\s+[vV⌄˅▾▼⌵~]$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^[^a-zA-Z0-9_]+|[^a-zA-Z0-9_]+$"#, with: "", options: .regularExpression)
+            .lowercased()
         guard name.range(of: #"^[a-z0-9._]{1,30}$"#, options: .regularExpression) != nil,
               name.contains(where: \.isLetter) else { return nil }
         return name

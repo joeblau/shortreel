@@ -105,6 +105,12 @@ struct CodexPhonePlannerTests {
             try check(!FileManager.default.fileExists(atPath: path), "Temporary phone data survived the request")
         }
         try check(Set(directories).count == 2, "Concurrent phones shared an output directory")
+        let semanticQuestion = PhoneTransactionQuestion(id: "semantic.test", evidence: "Current screen",
+            options: [.init(id: "visible", description: "The app is visible without a blocking dialog."),
+                      .init(id: "unknown", description: "The screen is unreadable.")])
+        let semantic = try await CodexPhonePlanner.inspectScreen(frame: current, configuration: config, questions: [semanticQuestion])
+        try check(semantic.semanticDecisions?.first?.answer.selected == "visible"
+            && semantic.semanticDecisions?.first?.frameID == current.id, "Batched decision lost its screenshot or selection")
         let screen = try await CodexPhonePlanner.inspectScreen(frame: current, configuration: config)
         try check(screen.state == .appSwitcher && screen.appCardsVisible, "Inspection depended on a UI-TARS model or action response")
         for goal in ["test-cli-exit", "test-cli-missing", "test-cli-malformed", "test-cli-oversized"] {
@@ -263,7 +269,7 @@ struct CodexPhonePlannerTests {
         let prompt = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
         try check(try argument("--model") == (prompt.contains("test-custom-model") ? "custom-vision-model" : "gpt-6-astra"), "Selected model was not forwarded")
         let instructionPath = try argument("--cd") + "/instructions.txt"
-        let expectedInstructions = prompt.contains(PhonePlannerContext.inspectionPrompt)
+        let expectedInstructions = prompt.contains("semantic.test") ? PhonePlannerContext.semanticInstructions : prompt.contains(PhonePlannerContext.inspectionPrompt)
             ? PhonePlannerContext.inspectionInstructions : PhonePlannerContext.instructions
         try check(try String(contentsOfFile: instructionPath, encoding: .utf8) == expectedInstructions,
             "Codex did not use the shared instructions")
@@ -284,7 +290,12 @@ struct CodexPhonePlannerTests {
         if prompt.contains("test-cli-oversized") { try Data(repeating: 32, count: 65_537).write(to: output); return }
         if prompt.contains("test-cli-wait") { while true { sleep(1) } }
         let inspectOnly = (schema["properties"] as! [String: Any])["decision"] == nil
-        let data = try inspectOnly ? response(state: "appSwitcher") : response(["kind": "press", "key": "assistiveTouch", "reason": directory])
+        var data = try inspectOnly ? response(state: "appSwitcher") : response(["kind": "press", "key": "assistiveTouch", "reason": directory])
+        if prompt.contains("semantic.test") {
+            var root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            root["answers"] = ["semantic.test": ["selected": "visible", "evidence": "The app is visible."]]
+            data = try JSONSerialization.data(withJSONObject: root)
+        }
         try data.write(to: output)
         print("Diagnostic stdout is not the final JSON response")
     }

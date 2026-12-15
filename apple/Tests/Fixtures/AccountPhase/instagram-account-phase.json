@@ -27,34 +27,28 @@
         {
           "command" : {
             "destination" : "",
-            "kind" : "home",
+            "kind" : "press",
             "seconds" : 0,
-            "value" : ""
+            "value" : "assistiveTouch"
           },
-          "condition" : "Another app is open.",
-          "expected" : "The Home Screen and Dock are visible.",
-          "expectedScreen" : "home",
+          "condition" : "Another app or the App Switcher is open.",
+          "expected" : "The AssistiveTouch menu with its Home control is visible.",
+          "expectedScreen" : "assistiveTouch",
           "id" : "app",
           "named" : false,
-          "next" : "launcher",
+          "next" : "homeMenu",
           "requiredScreens" : [
-            "foregroundApp"
+            "foregroundApp",
+            "appSwitcher"
           ]
         },
         {
-          "command" : {
-            "destination" : "",
-            "kind" : "home",
-            "seconds" : 0,
-            "value" : ""
-          },
-          "condition" : "The App Switcher is open.",
-          "expected" : "The Home Screen and Dock are visible.",
-          "expectedScreen" : "home",
-          "id" : "switcher",
-          "next" : "launcher",
+          "condition" : "The AssistiveTouch menu is open.",
+          "expected" : "",
+          "id" : "menu",
+          "next" : "homeMenu",
           "requiredScreens" : [
-            "appSwitcher"
+            "assistiveTouch"
           ]
         },
         {
@@ -88,6 +82,42 @@
       "id" : "start",
       "maximumVisits" : 3,
       "question" : "Which screen is visible on the iPhone?"
+    },
+    {
+      "branches" : [
+        {
+          "condition" : "The Home Screen and Dock are visible.",
+          "expected" : "",
+          "id" : "home",
+          "next" : "launcher",
+          "requiredScreens" : [
+            "home"
+          ]
+        },
+        {
+          "command" : {
+            "destination" : "",
+            "kind" : "tap",
+            "seconds" : 0,
+            "value" : "The Home control inside the open AssistiveTouch menu; never an app's Home tab or the floating menu button"
+          },
+          "condition" : "The AssistiveTouch menu has a visible Home control.",
+          "expected" : "The Home Screen and Dock are visible.",
+          "expectedScreen" : "home",
+          "id" : "menu",
+          "next" : "launcher",
+          "requiredScreens" : [
+            "assistiveTouch"
+          ]
+        }
+      ],
+      "id" : "homeMenu",
+      "maximumVisits" : 3,
+      "question" : "Is the AssistiveTouch menu's Home control visible, or is the Home Screen already visible?",
+      "requiredScreens" : [
+        "assistiveTouch",
+        "home"
+      ]
     },
     {
       "app" : "Instagram",
@@ -253,7 +283,7 @@
           "expectedScreen" : "foregroundApp",
           "expectedSignal" : "ownProfile",
           "id" : "tabs",
-          "next" : "verifyAccount",
+          "next" : "profileName",
           "requiredScreens" : [
             "foregroundApp"
           ]
@@ -262,7 +292,7 @@
           "condition" : "A profile page with Edit profile and Share profile buttons.",
           "expected" : "",
           "id" : "profile",
-          "next" : "verifyAccount",
+          "next" : "profileName",
           "requiredScreens" : [
             "foregroundApp"
           ],
@@ -291,17 +321,16 @@
             "destination" : "",
             "kind" : "tap",
             "seconds" : 0,
-            "value" : "The back arrow at the top left of Instagram"
+            "value" : "The visible back arrow at the top left of Instagram's current page; leave the nested page to reach the profile tab"
           },
-          "condition" : "A page opened from search, with a back arrow.",
+          "condition" : "A nested Instagram page with a back arrow and no bottom navigation tabs, including a Reel, search results, or a Meta AI conversation.",
           "expected" : "Another Instagram page is visible.",
           "expectedScreen" : "foregroundApp",
           "id" : "back",
           "next" : "profile",
           "requiredScreens" : [
             "foregroundApp"
-          ],
-          "video" : true
+          ]
         },
         {
           "condition" : "A Log in or Sign up screen for Instagram.",
@@ -343,6 +372,119 @@
       "question" : "Read the profile header and its exact @handle.",
       "requiredScreens" : [
         "foregroundApp"
+      ]
+    },
+    {
+      "accountPicker" : true,
+      "branches" : [
+        {
+          "condition" : "The own profile header shows the complete username without clipping or an ellipsis; the account dropdown is closed.",
+          "expected" : "",
+          "id" : "readable",
+          "next" : "verifyAccount",
+          "requiredScreens" : [
+            "foregroundApp"
+          ],
+          "signal" : "ownProfile"
+        },
+        {
+          "command" : {
+            "destination" : "",
+            "kind" : "tap",
+            "seconds" : 0,
+            "value" : "The username and downward chevron at the top of the Instagram profile; open its dropdown to read the full current username, never select another account"
+          },
+          "condition" : "The own profile header username is truncated, obscured, or incomplete, and its username dropdown control is visible.",
+          "expected" : "Instagram's username dropdown is open, showing account rows and a selected-account indicator.",
+          "id" : "clipped",
+          "next" : "verifyDropdown",
+          "requiredScreens" : [
+            "foregroundApp"
+          ],
+          "signal" : "ownProfile"
+        },
+        {
+          "condition" : "Instagram's username dropdown is open with account rows and a selected-account indicator.",
+          "expected" : "",
+          "id" : "picker",
+          "next" : "verifyDropdown",
+          "requiredScreens" : [
+            "foregroundApp",
+            "dialog"
+          ]
+        }
+      ],
+      "id" : "profileName",
+      "maximumVisits" : 3,
+      "question" : "Is the profile username fully readable, truncated beside a dropdown, or already expanded in the account dropdown?",
+      "requiredScreens" : [
+        "foregroundApp",
+        "dialog"
+      ]
+    },
+    {
+      "accountGate" : true,
+      "accountPicker" : true,
+      "branches" : [
+        {
+          "condition" : "The selected account's complete username matches the required handle.",
+          "expected" : "",
+          "id" : "matches",
+          "next" : "closeDropdown"
+        },
+        {
+          "condition" : "The selected account's complete username cannot yet be verified.",
+          "expected" : "",
+          "id" : "unreadable",
+          "next" : "verifyDropdown"
+        }
+      ],
+      "id" : "verifyDropdown",
+      "maximumVisits" : 3,
+      "question" : "Read the full username of the selected account in the dropdown, never an unselected account.",
+      "requiredScreens" : [
+        "foregroundApp",
+        "dialog"
+      ]
+    },
+    {
+      "accountPicker" : true,
+      "branches" : [
+        {
+          "command" : {
+            "destination" : "",
+            "kind" : "tap",
+            "seconds" : 0,
+            "value" : "The dropdown's close control or empty dimmed backdrop outside the account sheet; never tap an account row, Add account, Log in, or Log out"
+          },
+          "condition" : "The username dropdown is still open over the profile.",
+          "expected" : "The account dropdown is closed and the same Instagram profile with Edit profile and Share profile is visible.",
+          "expectedScreen" : "foregroundApp",
+          "expectedSignal" : "ownProfile",
+          "id" : "open",
+          "next" : "$done",
+          "requiredScreens" : [
+            "foregroundApp",
+            "dialog"
+          ]
+        },
+        {
+          "condition" : "The account dropdown is closed and the same own profile with Edit profile and Share profile is visible.",
+          "expected" : "",
+          "id" : "closed",
+          "next" : "$done",
+          "requiredScreens" : [
+            "foregroundApp"
+          ],
+          "signal" : "ownProfile"
+        }
+      ],
+      "id" : "closeDropdown",
+      "maximumVisits" : 3,
+      "question" : "Is the username dropdown still open, or has it closed back to the same profile?",
+      "requiredScreens" : [
+        "foregroundApp",
+        "dialog"
       ]
     }
   ]

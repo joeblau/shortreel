@@ -6,15 +6,18 @@ import Foundation
         try await bothEntryPointsSaveTransactions()
         try await gatesAndDrafts()
         try await serialQueueAndCancellation()
+        try await steeringIsBoundToOneInteractiveRun()
+        try await steeringKeepsPendingVerification()
         try await pendingInputRequiresReview()
         try await journalRoundTripAndLegacyRecovery()
         try await journalFailureAndIsolation()
         try await retiredSessionCannotOverwriteReplacement()
         try await historyCap()
         try await restartPurgesHistory()
+        try await interruptedMenuNeverBlocksFreshInput()
         try await freshWatchAfterRestart()
         try await watchTimeUp()
-        print("Device session tests passed (Agent/Stage persistence, gates, queue, cancellation, recovery, journal failures, retirement, history, watch time-up)")
+        print("Device session tests passed (persistence, gates, queue, steering, cancellation, recovery, journal failures, retirement, history, watch time-up)")
     }
     static func session(_ rig: T.Rig, journal: DeviceRunJournal? = nil) -> DevicePromptSession {
         DevicePromptSession(deviceName: "Phone", journal: journal, blockedReason: { nil }, visualRunner: rig.runner())
@@ -34,11 +37,16 @@ import Foundation
             let pending = try journal.load().last!
             try T.expect(pending.transactionPlan == rig.plan && pending.transactionCheckpoint?.status == .verifying && pending.transactionCheckpoint?.input != nil,
                 "Plan or pre-input checkpoint was not durable")
+            try T.expect(!session.canSteer && !session.steer("Change a workflow"), "A non-interactive transaction accepted steering")
             try T.expect(session.isRunning && session.entries.last?.status == .running, "Completed before observing input result")
             gate.release(); try await T.until { !session.isRunning }
             let saved = try journal.load().last!
             try T.expect(saved.status == .completed && saved.transactionCheckpoint?.status == .completed && saved.steps.count == 2, "Verified result was not saved")
             try T.expect(session.draft.isEmpty && rig.actions == [.home], "Completed request retained draft or repeated input")
+            try T.expect(saved.metrics?.inspectionCalls == 2 && saved.metrics?.classificationCalls == 2,
+                         "Run performance was not persisted")
+            try T.expect(saved.activities.count == 1 && saved.activities.first?.details.count == 2,
+                         "Verification was shown as a separate activity or lost its evidence")
             let json = try String(contentsOf: journal.fileURL, encoding: .utf8)
             try T.expect(!json.contains("jpegData") && !json.contains("beforeFrame"), "Journal retained screenshots")
         }
@@ -81,6 +89,87 @@ import Foundation
         try T.expect(session.queuePaused && session.queuedCount == 1 && rig.actions.isEmpty, "Cancellation drained queue or late compilation dispatched")
         session.resumeQueue(); try await T.until { !session.isRunning }
         try T.expect(rig.compileGoals == ["first", "second"] && session.entries.map(\.status) == [.cancelled, .completed], "Explicit resume did not preserve order")
+    }
+    static func steeringIsBoundToOneInteractiveRun() async throws {
+        let journal = T.journal()
+        defer { try? FileManager.default.removeItem(at: journal.fileURL.deletingLastPathComponent()) }
+        let first = T.Gate(), second = T.Gate()
+        let profile = PersonaProfile(category: "Cyclist", description: "Prefers protected lanes")
+        let original = "Read the itinerary"
+        let revised = original + "\nUpdated instruction: Focus on bike access"
+        var goals: [String] = []
+        var profiles: [PersonaProfile?] = []
+        var actions: [PhonePromptAction] = []
+        let runner = PhoneVisualRunner(capture: { try T.frame(after: $0) },
+            decide: { _, _, _ in throw T.Failure.injected },
+            perform: { actions.append($0) }, blockedReason: { nil },
+            interact: { goal, snapshot, _ in
+                goals.append(goal)
+                profiles.append(snapshot.persona)
+                if goal == original { await first.wait() }
+                if goal == "Next task" { await second.wait() }
+                // A delayed answer for the discarded objective must never reach the phone.
+                return .init(frameID: snapshot.frame.id,
+                    observation: .init(state: .foregroundApp, appCardsVisible: false, evidence: "Itinerary"),
+                    decision: goal == original ? .action(.tap(0.4, 0.5), reason: "Open") : .finished("Read"),
+                    previousEffect: .none, effectEvidence: "None", expectedChange: goal == original ? "Details" : "")
+            })
+        let session = DevicePromptSession(deviceName: "Fixture", journal: journal, blockedReason: { nil }, visualRunner: runner)
+        try T.expect(!session.canSteer && !session.steer("No task"), "Idle session accepted steering")
+        session.draft = original
+        session.submit(persona: profile)
+        try await T.until { first.waiting }
+        guard let target = session.steeringTarget else { throw T.Failure.assertion("Active run did not accept steering") }
+        session.draft = "Next task"
+        session.submit()
+        session.draft = "Unsent draft"
+        try T.expect(!session.steer("\n ") && !session.steer(String(repeating: "x", count: DevicePromptPlanner.maximumPromptLength))
+            && !session.steer("Wrong task", target: UUID()), "Invalid steering changed an objective")
+        try T.expect(session.steer("  Focus on bike access  ", target: target), "Valid steering was rejected")
+        let saved = try journal.load()
+        try T.expect(saved.count == 2 && saved[0].prompt == revised && saved[0].id == target && saved[0].persona == profile
+            && saved[1].status == .queued && saved[1].prompt == "Next task", "Steering changed queue identity, lost context or failed to persist")
+        first.release()
+        try await T.until { second.waiting }
+        try T.expect(session.steeringTarget != nil && !session.steer("Late transcript", target: target),
+            "A late transcript crossed into the next request")
+        session.cancel()
+        try T.expect(!session.steer("Too late"), "Stopped request accepted steering")
+        second.release()
+        try await T.until { !session.isRunning }
+        try T.expect(actions.isEmpty && goals == [original, revised, "Next task"] && profiles == [profile, profile, nil],
+            "Superseded input ran, or the revision or persona crossed requests")
+        try T.expect(session.entries.map(\.status) == [.completed, .cancelled] && session.draft == "Unsent draft",
+            "Steering changed the terminal state or replaced an unsent draft")
+    }
+    static func steeringKeepsPendingVerification() async throws {
+        let gate = T.Gate()
+        var actions: [PhonePromptAction] = []
+        let runner = PhoneVisualRunner(capture: { try T.frame(after: $0, shade: actions.count) },
+            decide: { _, _, _ in throw T.Failure.injected },
+            perform: { actions.append($0); await gate.wait() }, blockedReason: { nil },
+            interact: { goal, snapshot, history in
+                if !history.isEmpty {
+                    try T.expect(goal.hasSuffix("Only read the title") && history.count == 1
+                        && history.last?.expectedChange == "Details" && history.last?.afterFrame == snapshot.frame,
+                        "Steering discarded the outstanding input or reused an old capture")
+                }
+                return .init(frameID: snapshot.frame.id,
+                    observation: .init(state: .foregroundApp, appCardsVisible: false, evidence: "Fixture"),
+                    decision: history.isEmpty ? .action(.tap(0.5, 0.5), reason: "Open details") : .finished("Read"),
+                    previousEffect: history.isEmpty ? .none : .succeeded, effectEvidence: "Details visible",
+                    expectedChange: history.isEmpty ? "Details" : "")
+            })
+        let session = DevicePromptSession(deviceName: "Fixture", blockedReason: { nil }, visualRunner: runner)
+        session.draft = "Read the article"
+        session.submit()
+        try await T.until { gate.waiting }
+        try T.expect(session.steer("Only read the title"), "Could not steer after input began")
+        gate.release()
+        try await T.until { !session.isRunning }
+        try T.expect(session.entries.last?.status == .completed && actions == [.tap(0.5, 0.5)]
+            && session.entries.last?.steps.first?.observedEffect?.contains("Details visible") == true,
+            "A change of goal repeated an input or skipped verification")
     }
     static func pendingInputRequiresReview() async throws {
         let rig = T.Rig()
@@ -150,6 +239,28 @@ import Foundation
         let saved = try journal.load()
         try T.expect(saved.count == 2 && saved.last?.prompt == "new" && saved.last?.status == .completed, "Late retired run overwrote new history")
     }
+    static func interruptedMenuNeverBlocksFreshInput() async throws {
+        let old = T.journal()
+        let directory = old.fileURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let menu = DevicePromptEntry(id: UUID(), prompt: "go home", status: .needsReview, message: "Interrupted",
+            transactionPlan: T.plan(phase: "interactive"),
+            transactionCheckpoint: .init(phase: "interactive", state: "start", branch: nil, status: .verifying,
+                input: PhonePromptAction.press(.assistiveTouch).modelInputDescription, visits: ["start": 1]))
+        for journal in [old, DeviceRunJournal(deviceIdentifier: "phone", directory: directory, appSessionID: UUID())] {
+            try old.save([menu])
+            let rig = T.Rig()
+            let current = session(rig, journal: journal)
+            try T.expect(!current.hasUnreviewedRuns && !current.queuePaused && !current.isRunning,
+                         "Menu navigation created a hold or replayed itself")
+            current.draft = "close settings"
+            current.submit()
+            try await T.until { !current.isRunning }
+            try T.expect(rig.compileGoals == ["close settings"] && current.entries.last?.status == .completed,
+                         "Restored menu request blocked fresh input")
+        }
+    }
+
     static func restartPurgesHistory() async throws {
         let old = T.journal()
         defer { try? FileManager.default.removeItem(at: old.fileURL.deletingLastPathComponent()) }
@@ -167,11 +278,15 @@ import Foundation
         try old.save([interrupted])
         let protected = session(rig, journal: fresh)
         try T.expect(protected.entries.isEmpty && protected.restartRequiresReview, "Restart lost input uncertainty or kept old transcript")
-        protected.draft = "new request"; protected.submit()
-        try T.expect(!protected.isRunning && rig.actions.isEmpty, "Unreviewed interrupted input allowed another run")
-        protected.acknowledgeRestartReview()
+        protected.draft = "close settings"; protected.submit()
+        try T.expect(protected.isRunning && protected.queuedCount == 0, "Old restart flag blocked a fresh Agent request")
         try await T.until { !protected.isRunning }
-        try T.expect(protected.entries.last?.status == .completed && rig.compileGoals == ["new request"], "Review replayed the interrupted request")
+        try T.expect(protected.entries.last?.status == .completed && rig.compileGoals == ["close settings"]
+                     && protected.restartRequiresReview, "Fresh request replayed or acknowledged the interrupted request")
+        try T.expect(protected.submitGroupPrompt("new group request") != nil, "Old restart flag excluded the phone from a group")
+        try await T.until { !protected.isRunning }
+        try T.expect(rig.compileGoals == ["close settings", "new group request"], "Group request replayed an earlier run")
+        protected.acknowledgeRestartReview()
         let anotherLaunch = DeviceRunJournal(deviceIdentifier: "phone", directory: old.fileURL.deletingLastPathComponent(), appSessionID: UUID())
         let next = session(T.Rig(), journal: anotherLaunch)
         try T.expect(next.entries.isEmpty && !next.restartRequiresReview, "Acknowledged review persisted across restart")
@@ -228,7 +343,7 @@ import Foundation
         protected.submit(workflow: .warmUp, details: goal, warmUpScript: post)
         try T.expect(protected.queueRequiresReview && protected.queuedCount == 1 && !protected.isRunning,
             "Uncertain publication did not block a new Post")
-        try T.expect(protected.entries.last?.message.contains("reviewed") == true, "Queue hid its actual blocking reason")
+        try T.expect(protected.entries.last?.message.contains("Automation") == true, "Queue hid its actual blocking reason")
         protected.acknowledgeRestartReview()
         try await T.until { publishingGate.waiting }
         try T.expect(publishingRig.compileGoals == [goal], "Acknowledgement required another Resume or replayed publication")

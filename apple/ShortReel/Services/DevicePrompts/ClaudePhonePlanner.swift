@@ -53,15 +53,25 @@ enum ClaudePhonePlanner {
             imageSize: CGSize(width: frame.pixelWidth, height: frame.pixelHeight))
     }
 
-    static func inspectScreen(frame: PhoneScreenFrame, model: String = defaultModel, question: String? = nil) async throws -> PhoneScreenObservation {
-        try await inspectScreen(frame: frame, configuration: configuration(model: model), question: question)
+    static func prepareInteraction(allowHome: Bool, model: String, override: Configuration? = nil,
+                                   onThinking: (@Sendable (String) -> Void)? = nil) throws -> Prepared {
+        try prepare(schema: PhoneInteractionDecision.schema(allowHome: allowHome, requireFrameID: true),
+            configuration: override ?? configuration(model: model),
+            instructionText: PhoneInteractionDecision.instructions + """
+
+            Each user message contains the latest screenshot. Copy frameID exactly from the trailing JSON metadata.
+            """, streaming: true, onThinking: onThinking)
     }
 
-    static func inspectScreen(frame: PhoneScreenFrame, configuration: Configuration, question: String? = nil) async throws -> PhoneScreenObservation {
-        let data = try await request(prompt: PhonePlannerContext.inspectionPrompt + (question.map { "\nVisual question: " + $0 } ?? ""),
-            frame: frame, history: [], schema: PhonePlannerResponse.schema(inspectOnly: true), configuration: configuration,
-            instructionText: PhonePlannerContext.inspectionInstructions)
-        return try PhonePlannerResponse.observation(from: data)
+    static func inspectScreen(frame: PhoneScreenFrame, model: String = defaultModel, question: String? = nil, questions: [PhoneTransactionQuestion] = []) async throws -> PhoneScreenObservation {
+        try await inspectScreen(frame: frame, configuration: configuration(model: model), question: question, questions: questions)
+    }
+
+    static func inspectScreen(frame: PhoneScreenFrame, configuration: Configuration, question: String? = nil, questions: [PhoneTransactionQuestion] = []) async throws -> PhoneScreenObservation {
+        let data = try await request(prompt: PhonePlannerContext.semanticPrompt(focus: question, questions: questions),
+            frame: frame, history: [], schema: PhonePlannerResponse.schema(inspectOnly: true, questions: questions), configuration: configuration,
+            instructionText: questions.isEmpty ? PhonePlannerContext.inspectionInstructions : PhonePlannerContext.semanticInstructions)
+        return try PhonePlannerResponse.observation(from: data, questions: questions, frameID: frame.id)
     }
 
     static func arguments(instructions: URL, schema: Data, model: String) throws -> [String] {
@@ -129,11 +139,19 @@ enum ClaudePhonePlanner {
 
     private static func request(prompt: String, frame: PhoneScreenFrame?, history: [PhoneVisionStep], schema: Data,
                                 configuration: Configuration, instructionText: String = PhonePlannerContext.instructions) async throws -> Data {
+        let prepared = try prepare(schema: schema, configuration: configuration, instructionText: instructionText,
+            streaming: false)
+        return try await prepared.response(prompt: prompt, frame: frame, history: history)
+    }
+
+    private static func prepare(schema: Data, configuration: Configuration, instructionText: String,
+                                streaming: Bool, onThinking: (@Sendable (String) -> Void)? = nil) throws -> Prepared {
         try Task.checkCancellation()
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent("shortreel-claude-\(UUID().uuidString)", isDirectory: true)
         try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: directory) }
+        var transferred = false
+        defer { if !transferred { try? files.removeItem(at: directory) } }
         let instructions = directory.appendingPathComponent("instructions.txt")
         guard files.createFile(atPath: instructions.path, contents: Data(instructionText.utf8), attributes: [.posixPermissions: 0o600]) else {
             throw PhoneVisionError.unavailable("Couldn’t prepare Claude’s screenshot request.")
@@ -141,14 +159,63 @@ enum ClaudePhonePlanner {
         var environment = PhonePlannerProcess.environment(configuration.environment, executable: configuration.executable,
             authenticationKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"])
         environment["DISABLE_AUTOUPDATER"] = "1"
-        let result = try await PhonePlannerProcess.run(executable: configuration.executable,
+        let replyCheck: (@Sendable (Data) throws -> Bool)? = streaming ? { @Sendable line in
+            try Self.isResult(line, onThinking: onThinking)
+        } : nil
+        let channel = try PhonePlannerProcess.prepare(executable: configuration.executable,
             arguments: arguments(instructions: instructions, schema: schema, model: configuration.model), directory: directory,
-            input: input(prompt: prompt, frame: frame, history: history), environment: environment,
-            timeout: configuration.timeout, maximumOutputBytes: 1_000_000)
-        try Task.checkCancellation()
-        guard result.exitCode == 0 else {
-            throw PhoneVisionError.unavailable("Claude Code exited with status \(result.exitCode). Run ‘claude auth login’ and check access to the selected model. A current Claude Code CLI is required.")
+            environment: environment, timeout: configuration.timeout,
+            isReply: replyCheck)
+        transferred = true
+        return Prepared(channel: channel, directory: directory)
+    }
+
+    private static func isResult(_ line: Data, onThinking: (@Sendable (String) -> Void)? = nil) throws -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            throw invalidResponse()
         }
-        return try response(from: result.stdout)
+        if let onThinking, object["type"] as? String == "assistant",
+           let message = object["message"] as? [String: Any],
+           let content = message["content"] as? [[String: Any]] {
+            for block in content where block["type"] as? String == "thinking" {
+                if let thinking = block["thinking"] as? String, !thinking.isEmpty {
+                    onThinking(thinking)
+                }
+            }
+        }
+        return object["type"] as? String == "result"
+    }
+
+    final class Prepared: Sendable {
+        private let channel: PhonePlannerProcess.Channel
+        private let directory: URL
+
+        fileprivate init(channel: PhonePlannerProcess.Channel, directory: URL) {
+            self.channel = channel
+            self.directory = directory
+        }
+
+        deinit {
+            channel.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        func response(prompt: String, frame: PhoneScreenFrame?, history: [PhoneVisionStep]) async throws -> Data {
+            let result = try await channel.request(input(prompt: prompt, frame: frame, history: history))
+            try Task.checkCancellation()
+            guard result.exitCode == 0 else {
+                throw PhoneVisionError.unavailable("Claude Code exited with status \(result.exitCode). Run ‘claude auth login’ and check access to the selected model. A current Claude Code CLI is required.")
+            }
+            return try ClaudePhonePlanner.response(from: result.stdout)
+        }
+
+        func interaction(prompt: String, frame: PhoneScreenFrame, history: [PhoneVisionStep]) async throws -> Data {
+            let reply = try await response(prompt: prompt, frame: frame, history: history)
+            guard var root = try JSONSerialization.jsonObject(with: reply) as? [String: Any],
+                  let id = root.removeValue(forKey: "frameID") as? String, UUID(uuidString: id) == frame.id else {
+                throw PhoneVisionError.staleFrame
+            }
+            return try JSONSerialization.data(withJSONObject: root)
+        }
     }
 }

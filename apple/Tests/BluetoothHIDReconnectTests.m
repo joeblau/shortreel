@@ -166,6 +166,30 @@ int main(void) { @autoreleasepool {
     [ordered request];
     check(ordered.peer.opens.count == 2 && ordered.manager.connections == 1, @"ready device is reused");
 
+    // Exercise both addresses on the same bridge. The peer that owns a channel
+    // must agree with the callback that delivered it, including after reconnect.
+    ReconnectFixture *other = [ReconnectFixture new];
+    other.peer.addressString = @"00:11:22:33:44:55";
+    ReconnectChannel *otherControl = [other channel:17 validSocket:YES];
+    ReconnectChannel *otherInterrupt = [other channel:19 validSocket:YES];
+    dispatch_sync(ordered.queue, ^{
+        [ordered.bridge handlePeerConnected:(id)other.peer errorCode:0];
+    });
+    check(ordered.bridge.connectedPeerAddresses.count == 2, @"two phones can connect concurrently");
+    ReconnectChannel *firstInterrupt = ordered.peer.channels[@19];
+    NSData *pointer = [NSData dataWithBytes:(uint8_t[]){0xa1,2,0,0,0,0,1,0,2,0} length:10];
+    uint8_t bytes[16];
+    [ordered opened:otherInterrupt];
+    NSError *failure = nil;
+    BOOL sent = [ordered.bridge sendReport:pointer toPeerWithAddress:ordered.peer.addressString error:&failure];
+    check(recv(otherInterrupt.otherFD, bytes, sizeof(bytes), MSG_DONTWAIT) < 0, @"crossed callback cannot send SR1 input to SR2");
+    check(sent && recv(firstInterrupt.otherFD, bytes, sizeof(bytes), MSG_DONTWAIT) == 10, @"SR1 keeps its own interrupt socket");
+    check([ordered.bridge sendReport:pointer toPeerWithAddress:other.peer.addressString error:&failure] &&
+          recv(otherInterrupt.otherFD, bytes, sizeof(bytes), MSG_DONTWAIT) == 10, @"SR2 keeps its own route");
+    otherControl.peer = ordered.peer;
+    check(![ordered.bridge sendReport:pointer toPeerWithAddress:other.peer.addressString error:&failure] &&
+          recv(otherInterrupt.otherFD, bytes, sizeof(bytes), MSG_DONTWAIT) < 0, @"mixed control and interrupt owners block input");
+
     ReconnectFixture *incoming = [ReconnectFixture new]; incoming.peer.state = 2;
     [incoming channel:17 validSocket:YES]; [incoming channel:19 validSocket:YES];
     [incoming request];

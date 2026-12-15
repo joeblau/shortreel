@@ -61,6 +61,12 @@ struct ClaudePhonePlannerTests {
             try check(!FileManager.default.fileExists(atPath: path), "Temporary instructions survived")
         }
         try check(Set(directories).count == 2, "Phones shared a request directory")
+        let semanticQuestion = PhoneTransactionQuestion(id: "semantic.test", evidence: "Current screen",
+            options: [.init(id: "visible", description: "The app is visible without a blocking dialog."),
+                      .init(id: "unknown", description: "The screen is unreadable.")])
+        let semantic = try await ClaudePhonePlanner.inspectScreen(frame: current, configuration: config, questions: [semanticQuestion])
+        try check(semantic.semanticDecisions?.first?.answer.selected == "visible"
+            && semantic.semanticDecisions?.first?.frameID == current.id, "Batched decision lost its screenshot or selection")
         let observation = try await ClaudePhonePlanner.inspectScreen(frame: current, configuration: config)
         try check(observation.state == .foregroundApp, "Inspection did not use the shared schema")
         for goal in ["test-exit", "test-missing", "test-error", "test-duplicate", "test-malformed", "test-oversized", "test-invalid-action"] {
@@ -124,7 +130,7 @@ struct ClaudePhonePlannerTests {
         try check(try argument("--permission-mode") == "dontAsk", "Interactive permissions enabled")
         let instructions = try argument("--system-prompt-file")
         let instructionText = try String(contentsOfFile: instructions, encoding: .utf8)
-        try check([PhonePlannerContext.instructions, PhonePlannerContext.inspectionInstructions].contains(instructionText), "Provider instructions differ")
+        try check([PhonePlannerContext.instructions, PhonePlannerContext.inspectionInstructions, PhonePlannerContext.semanticInstructions].contains(instructionText), "Provider instructions differ")
         try check((try FileManager.default.attributesOfItem(atPath: instructions)[.posixPermissions] as? NSNumber)?.intValue == 0o600, "Instruction permissions changed")
         let raw = FileHandle.standardInput.readDataToEndOfFile()
         let message = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
@@ -136,12 +142,15 @@ struct ClaudePhonePlannerTests {
         try check(image["media_type"] == "image/jpeg" && Data(base64Encoded: image["data"]!) != nil, "Invalid image source")
         let schema = try JSONSerialization.jsonObject(with: Data(argument("--json-schema").utf8)) as! [String: Any]
         let inspectOnly = (schema["properties"] as! [String: Any])["decision"] == nil
-        try check(try JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]) == PhonePlannerResponse.schema(inspectOnly: inspectOnly), "Schema differs between providers")
+        try check(try JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]) == PhonePlannerResponse.schema(inspectOnly: inspectOnly, questions: prompt.contains("semantic.test") ? [.init(id: "semantic.test", evidence: "Current screen", options: [.init(id: "visible", description: "The app is visible without a blocking dialog."), .init(id: "unknown", description: "The screen is unreadable.")])] : []), "Schema differs between providers")
         if prompt.contains("test-exit") { FileHandle.standardError.write(Data("secret-fixture".utf8)); exit(17) }
         if prompt.contains("test-wait") { while true { sleep(1) } }
         if prompt.contains("test-missing") { print("{} "); return }
         if prompt.contains("test-malformed") { print("not JSON"); return }
         var structured: [String: Any] = ["screen": ["state": "foregroundApp", "appCardsVisible": false, "evidence": "Visible browser"]]
+        if prompt.contains("semantic.test") {
+            structured["answers"] = ["semantic.test": ["selected": "visible", "evidence": "The app is visible."]]
+        }
         if !inspectOnly {
             structured["decision"] = ["kind": "press", "key": "assistiveTouch", "reason": FileManager.default.currentDirectoryPath]
         }

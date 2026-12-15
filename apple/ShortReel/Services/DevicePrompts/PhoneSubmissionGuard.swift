@@ -9,10 +9,11 @@ enum PhoneSubmissionGuard {
         let bounds: CGRect
     }
 
-    static func recognizeText(in frame: PhoneScreenFrame) async throws -> [TextRegion] {
+    static func recognizeText(in frame: PhoneScreenFrame,
+                              level: VNRequestTextRecognitionLevel = .accurate) async throws -> [TextRegion] {
         try await Task.detached(priority: .utility) {
             let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
+            request.recognitionLevel = level
             request.recognitionLanguages = ["en-US"]
             request.usesLanguageCorrection = false
             try VNImageRequestHandler(cgImage: frame.cgImage).perform([request])

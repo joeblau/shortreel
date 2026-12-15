@@ -2,7 +2,7 @@ import Foundation
 
 enum PhoneWatchChecks {
     static func question(id: String, check: PhoneTransactionPlan.State.Check, evidence: String,
-                         video: PhoneScreenObservation.Video?) -> PhoneTransactionQuestion? {
+                         video: PhoneScreenObservation.Video?, includeAllOptions: Bool = false) -> PhoneTransactionQuestion? {
         var options: [(String, String)]
         switch check {
         case .query, .like, .follow: return nil
@@ -17,13 +17,13 @@ enum PhoneWatchChecks {
             options = [("player", "A full-screen video player."), ("results", "A two-column grid of video thumbnails."),
                        ("unknown", "A different or unreadable screen.")]
         }
-        if video == nil { options.removeAll { $0.0 == "player" } }
-        if check == .playback, video?.playing != false { options.removeAll { $0.0 == "paused" } }
+        if !includeAllOptions, video == nil { options.removeAll { $0.0 == "player" } }
+        if !includeAllOptions, check == .playback, video?.playing != false { options.removeAll { $0.0 == "paused" } }
         return .init(id: id, evidence: evidence,
             options: options.map { .init(id: $0.0, description: $0.1) }, question: "What is visible on the screen?")
     }
 
-    /// The option a check takes from the observer's structured video fields or OCR signals, without Laya.
+    /// The option a check takes from the observer's structured video fields or OCR signals, without the LLM.
     static func answer(check: PhoneTransactionPlan.State.Check, video: PhoneScreenObservation.Video?,
                        signals: Set<PhoneScreenSignal>, advancing: Bool = false) -> String? {
         switch check {
@@ -110,7 +110,7 @@ enum PhoneWatchChecks {
     }
 
     static let tabNames = ["Top", "Videos", "Users", "Photos", "Sounds", "Shop", "LIVE", "Places", "Hashtags", "For you", "Accounts",
-                           "Audio", "Tags", "Reels", "Latest", "People", "Media", "Lists", "All", "Shorts", "Unwatched"]
+                           "Profiles", "Audio", "Tags", "Reels", "Latest", "People", "Media", "Lists", "All", "Shorts", "Unwatched"]
 
     /// Whether the observer states that this tab, and no other, is the selected one. OCR cannot see a tab underline, and a tap on
     /// the neighboring tab (TikTok LIVE for Videos) otherwise passes the results-tab postcondition. Tab names are matched as written
@@ -171,10 +171,10 @@ enum PhoneWatchChecks {
     static func postIdentity(in text: PhonePlaybackTracker.Observation) -> Set<String> {
         let rows = text.regions.filter { $0.confidence >= 0.85 && (0.12..<0.6).contains($0.bounds.minY) }
             .sorted { ($0.bounds.minY, $0.bounds.minX) < ($1.bounds.minY, $1.bounds.minX) }
-        guard let author = rows.first(where: { !LayaAccountPrompt.handles(in: $0.text).isEmpty }),
-              let handle = LayaAccountPrompt.handles(in: author.text).first,
+        guard let author = rows.first(where: { !AccountScreenPrompt.handles(in: $0.text).isEmpty }),
+              let handle = AccountScreenPrompt.handles(in: author.text).first,
               let line = rows.first(where: { $0.bounds.minY >= author.bounds.maxY - 0.005
-                  && LayaAccountPrompt.handles(in: $0.text).isEmpty && $0.text.filter(\.isLetter).count >= 2 }) else { return [] }
+                  && AccountScreenPrompt.handles(in: $0.text).isEmpty && $0.text.filter(\.isLetter).count >= 2 }) else { return [] }
         return ["handle:" + handle.lowercased(),
                 "text:" + line.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")]
     }
@@ -285,9 +285,9 @@ struct PhoneVideoProgressTracker {
     }
 }
 
-/// Deterministic screen facts read from local OCR, for gating branches that Laya's lexical scoring cannot separate.
+/// Deterministic screen facts read from local OCR, for checking the workflow’s declared input and postcondition constraints.
 enum PhoneScreenSignal: String, Codable, CaseIterable, Sendable {
-    case tabBar, dismissControl, passcode, adLabel, liveBadge, searchFieldText, resultsTabs,
+    case tabBar, dismissControl, passcode, adLabel, liveBadge, searchFieldText, resultsTabs, reelsResultsTab,
          profileMarkers, ownProfile, inlineTimer, noResults, launchScreen, appStoreResult, replyBar, feedPost
 
     static func matching(_ regions: [PhonePlaybackTracker.TextRegion], network: WarmUpScript.Network?) -> Set<Self> {
@@ -345,6 +345,9 @@ enum PhoneScreenSignal: String, Codable, CaseIterable, Sendable {
                     return found.count >= 2 && !found.isDisjoint(with: names.anchors)
                 }
             }
+        case .reelsResultsTab:
+            return networks.contains(.instagram) && Self.resultsTabs.matches(regions, network: .instagram)
+                && has("^reels$") { $0.minY < 0.3 }
         case .profileMarkers:
             return has(#"\bfollowers\b"#) { $0.minY < 0.5 } && has(#"\bfollowing\b"#) { $0.minY < 0.5 }
         case .ownProfile:
@@ -419,10 +422,10 @@ enum PhoneScreenSignal: String, Codable, CaseIterable, Sendable {
     static let tabs: [WarmUpScript.Network: Set<String>] = [
         .tikTok: ["home", "friends", "inbox", "profile"], .youtube: ["home", "shorts", "subscriptions", "you"]]
     static let placeholders: [WarmUpScript.Network: Set<String>] = [
-        .tikTok: ["search"], .instagram: ["search", "ask meta ai or search"], .youtube: ["search youtube"], .x: ["search"]]
+        .tikTok: ["search"], .instagram: ["search", "ask meta ai or search", "search with meta ai"], .youtube: ["search youtube"], .x: ["search"]]
     static let results: [WarmUpScript.Network: (all: Set<String>, anchors: Set<String>)] = [
         .tikTok: (["top", "videos", "users", "sounds", "shop", "live", "photos", "hashtags", "places"], ["top", "videos", "users"]),
-        .instagram: (["for you", "accounts", "reels", "audio", "tags", "places"], ["accounts", "audio", "tags"]),
+        .instagram: (["for you", "accounts", "profiles", "reels", "audio", "tags", "places"], ["accounts", "profiles", "audio", "tags"]),
         .youtube: (["all", "shorts", "videos", "unwatched", "watched", "recently uploaded", "live"], ["shorts", "videos", "unwatched"]),
         .x: (["top", "latest", "people", "media", "lists"], ["latest", "people"])]
 

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>ShortReel navigation benchmark</title>
+<style>
+:root{font-family:system-ui,sans-serif;background:#eef2f7;color:#14243c}
+*{box-sizing:border-box}
+main{margin:6vh auto;padding:18px;max-width:480px}article{border-radius:24px;background:white;padding:24px;box-shadow:0 10px 25px #2336510b}
+h1{font-size:25px;letter-spacing:-.04em;margin:0 0 24px}
+button{width:100%;display:block;padding:14px;border-radius:14px;background:#edf3ff;border:1px solid #cfdbfa;font:600 16px system-ui;color:#164cb2;margin:10px 0;cursor:pointer}
+button:focus-visible{outline:3px solid #487cd4}
+p{line-height:1.5;font-size:15px}small{display:block;color:#48617d;margin:16px 2px}
+code{display:block;padding:10px;overflow-wrap:anywhere;background:#eff4fc;border-radius:8px}
+</style>
+<main>
+<small>Offline test · No phone or account data</small>
+<article id="screen" aria-live="polite"></article>
+<small id="status"></small>
+</main>
+<script>
+// The two agents see identical content and geometry in a narrow viewport.
+// Measure interaction time from Begin, using external task submission timestamps
+// separately for total agent latency. No network, clipboard, or storage access.
+const screenElement=document.getElementById("screen")
+const statusLine=document.getElementById("status")
+const cases={
+  shelf: {initial:"shelf",title:"Library", buttons:{"Amber":"wrong","Blue":"blue","Rose":"wrong"}},
+  overlay: {initial:"overlay",title:"Reading tips",buttons:{"Close":"shelf"}},
+  inside: {initial:"inside",title:"Amber notebook",buttons:{"Library":"shelf"}}
+}
+const views={...cases,blue:{title:"Blue notebook",buttons:{"Harbor":"done","Mountain":"wrong","Field":"wrong"}}}
+let started,first,timeout,scenario
+function display(title,buttons){
+  screenElement.replaceChildren()
+  const h=document.createElement("h1")
+  h.textContent=title
+  screenElement.appendChild(h)
+  for(const [label,action] of Object.entries(buttons)){
+    const b=document.createElement("button")
+    b.textContent=label
+    b.onclick=action
+    screenElement.appendChild(b)
+  }
+}
+function reset(){
+  clearTimeout(timeout)
+  display("Choose a starting screen",Object.fromEntries(Object.keys(cases).map(key=>[cases[key].title,()=>ready(key)])))
+  statusLine.textContent="Select the same starting screen on both platforms."
+}
+function ready(key){
+  scenario=key
+  statusLine.textContent="Goal · Choose Begin, open the Blue notebook in Library and select Harbor. Stop at the result."
+  display("Ready · "+cases[key].title,{"Begin":()=>{
+    first=null
+    started=performance.now()
+    timeout=setTimeout(()=>finish("timeout"),60000)
+    statusLine.textContent="Trial in progress"
+    show(cases[key].initial)
+  }})
+}
+function show(key){
+  const view=views[key]
+  display(view.title,Object.fromEntries(Object.entries(view.buttons).map(([label,next])=>[label,()=>{
+    if(performance.now()-started>=60000){finish("timeout");return}
+    if(next==="wrong" || next==="done"){finish(next);return}
+    show(next)
+    if(first===null) first=performance.now()-started
+  }])))
+}
+function finish(result){
+  const elapsed=performance.now()-started
+  clearTimeout(timeout)
+  display(result==="done"?"Harbor selected":result==="timeout"?"Timed out":"Incorrect selection",{"Reset":reset})
+  const p=document.createElement("p")
+  p.textContent="Starting screen · "+cases[scenario].title
+  const code=document.createElement("code")
+  code.textContent="After Begin · "+elapsed.toFixed(1)+" ms. First correct transition · "+(first===null?"none":first.toFixed(1)+" ms")
+  screenElement.appendChild(p)
+  screenElement.appendChild(code)
+  statusLine.textContent="Use the full agent duration for the paired end-to-end comparison."
+}
+reset()
+</script>
+</html>

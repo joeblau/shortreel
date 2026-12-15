@@ -43,6 +43,36 @@ enum PhonePlannerProcessTests {
         expect(early.exitCode == 9 && early.stderr == Data("declined input".utf8),
                "closed child stdin must not crash ShortReel or hide the child's error")
 
+        // Launch can finish before the first observation is ready. A completed
+        // one-shot request must never provide an old decision to the next turn.
+        let single = try PhonePlannerProcess.prepare(executable: binary, arguments: ["--child-empty"], directory: root)
+        try await Task.sleep(for: .milliseconds(75))
+        let empty = try await single.request(Data())
+        expect(empty.exitCode == 0 && empty.stdout.isEmpty, "Early process exit lost")
+        do {
+            _ = try await single.request(Data())
+            fatalError("An isolated request was reused")
+        } catch PhonePlannerProcessError.invalidConfiguration { }
+
+        let streamPID = root.appendingPathComponent("stream.pid")
+        let stream = try PhonePlannerProcess.prepare(executable: binary, arguments: ["--child-stream", streamPID.path],
+            directory: root, timeout: 3, maximumOutputBytes: 48, isReply: { $0.starts(with: Data("result ".utf8)) })
+        let streamChild = try await waitForPID(at: streamPID)
+        for number in 0..<8 {
+            let reply = try await stream.request(Data("turn-\(number)\n".utf8))
+            expect(reply.stdout == Data("result turn-\(number)".utf8), "Stream returned the wrong turn")
+        }
+        stream.close()
+        try await expectExited(streamChild)
+
+        let unfinished = root.appendingPathComponent("unfinished.pid")
+        var unused: PhonePlannerProcess.Channel? = try PhonePlannerProcess.prepare(executable: binary,
+            arguments: ["--child-wait", unfinished.path], directory: root, timeout: 10)
+        let abandonedPID = try await waitForPID(at: unfinished)
+        expect(unused != nil, "Prelaunch was lost")
+        unused = nil
+        try await expectExited(abandonedPID)
+
         let cancelledPID = root.appendingPathComponent("cancelled.pid")
         let cancelled = Task {
             try await PhonePlannerProcess.run(executable: binary,
@@ -110,6 +140,15 @@ enum PhonePlannerProcessTests {
 
     private static func childMode() throws {
         switch CommandLine.arguments[1] {
+        case "--child-stream":
+            signal(SIGTERM, SIG_IGN)
+            try String(getpid()).write(toFile: CommandLine.arguments[2], atomically: true, encoding: .utf8)
+            while let line = readLine() {
+                writeAll(Data("event\nres".utf8), descriptor: STDOUT_FILENO)
+                usleep(500)
+                writeAll(Data("ult \(line)\n".utf8), descriptor: STDOUT_FILENO)
+            }
+            while true { pause() }
         case "--child-basic":
             let bytes = FileHandle.standardInput.readDataToEndOfFile()
             writeAll(bytes, descriptor: STDOUT_FILENO)

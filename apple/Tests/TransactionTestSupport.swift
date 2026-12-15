@@ -52,6 +52,8 @@ import ImageIO
         var compileGoals: [String] = []
         var actions: [PhonePromptAction] = []
         var questions: [PhoneTransactionQuestion] = []
+        var inspectionQuestions: [[PhoneTransactionQuestion]] = []
+        var metrics: PhoneRunMetrics?
         var captures = 0
         var locatorCalls = 0
         var trace: [String] = []
@@ -68,12 +70,16 @@ import ImageIO
         var failureSteps: [(WarmUpScript.StepID, PhoneScreenObservation.State)] = []
         var accountCalls = 0
         var accountObservations: [PhoneScreenObservation] = []
+        var accountFrames: [UUID] = []
+        var accountOverride: ((PhoneScreenFrame, PhoneScreenObservation, Bool) async throws -> WarmUpAccountDecision)?
         var budget = WarmUpStepBudget(maxPlannerDecisions: 30, maxSeconds: 30)
         var cleanup: ((PhonePromptAction, PhoneScreenFrame) async throws -> PhonePromptAction)?
         var inspectOverride: ((PhoneScreenFrame) async throws -> PhoneScreenObservation)?
         var observeOverride: ((PhoneScreenFrame, String) async throws -> PhoneScreenObservation)?
         var readTextOverride: ((PhoneScreenFrame, String) -> PhonePlaybackTracker.Observation)?
         var records: [SemanticIfCaptureRecord] = []
+        var steps: [PhoneVisionStep] = []
+        var evaluateOverride: ((PhoneScreenFrame, [PhoneTransactionQuestion]) throws -> PhoneScreenObservation)?
         var probabilities: [String: Double]?
         var budgetOverride: ((WarmUpScript, WarmUpScript.StepID) -> WarmUpStepBudget?)?
         func runner() -> PhoneVisualRunner {
@@ -90,15 +96,19 @@ import ImageIO
                inspect: { frame in
                 if let inspect = self.inspectOverride { return try await inspect(frame) }
                 return .init(state: .home, appCardsVisible: false, evidence: "Home is visible")
-            }, observe: { frame, question in
+            }, observe: { frame, question, questions in
+                self.inspectionQuestions.append(questions)
+                if let evaluate = self.evaluateOverride { return try evaluate(frame, questions) }
                 if let observe = self.observeOverride { return try await observe(frame, question) }
                 if let inspect = self.inspectOverride { return try await inspect(frame) }
                 return .init(state: .home, appCardsVisible: false, evidence: "Home is visible")
             }, prepareCleanupAction: { action, frame in try await self.cleanup?(action, frame) ?? action }, readText: { frame, platform in
                 self.readTextOverride?(frame, platform) ?? .init(sourceID: frame.sourceID, capturedAt: frame.capturedAt, platform: platform, regions: [])
-            }, validateSubmissionAction: { _, _, _ in }, classifyAccount: { _, observation, _, _ in
+            }, validateSubmissionAction: { _, _, _ in }, classifyAccount: { frame, observation, _, _, accountPicker in
                 self.accountCalls += 1
                 self.accountObservations.append(observation)
+                self.accountFrames.append(frame.id)
+                if let classify = self.accountOverride { return try await classify(frame, observation, accountPicker) }
                 return .init(outcome: self.accountOutcome, evidence: self.accountOutcome.rawValue,
                     probabilities: [:], margin: 1, threshold: 0.12, promptHash: "fixture")
             }, classifyFailure: { _, observation, _, step, _ in
@@ -109,7 +119,7 @@ import ImageIO
                 self.trace.append("compile"); self.compileGoals.append(goal)
                 if let compile = self.compileOverride { return try await compile(goal, script) }
                 return self.plan
-            }, classify: { question in
+            }, classify: { question, _ in
                 self.trace.append("classify"); self.questions.append(question)
                 let selected: String?
                 if let classify = self.classifyOverride { selected = try await classify(question) }
@@ -122,7 +132,8 @@ import ImageIO
             try await runner().run(goal: script == nil ? "Go home" : "Platform: TikTok\nAccount check: Verify exactly @fixture, before browsing.", workflow: workflow,
                 warmUpScript: script, onTransactionPlan: { _ in self.trace.append("savePlan") },
                 onTransactionCheckpoint: { value in self.trace.append(value.status.rawValue); try checkpoint(value) },
-                onProgress: { _ in }, onStep: { _ in })
+                onMetrics: { self.metrics = $0 },
+                onProgress: { _ in }, onStep: { self.steps.append($0) })
         }
     }
     static func journal() -> DeviceRunJournal {

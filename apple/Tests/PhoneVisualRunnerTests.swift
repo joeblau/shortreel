@@ -200,8 +200,8 @@ import Foundation
         _ = try await rig.run()
         try T.expect(rig.actions == [.tap(0.5, 0.5)] && rig.captures == 3, "Home Screen launch path stopped or skipped verification")
         try T.expect(rig.questions.map(\.id) == ["openApp.launcher.verify"] && rig.records.prefix(2).map(\.source) == [.shortCircuit, .shortCircuit]
-            && rig.records.prefix(2).map(\.selected) == ["home", "present"], "The Home frame or the named Dock icon still asked Laya")
-        try T.expect(visualQuestions.count == 3 && visualQuestions[1] == plan.phases[0].states[1].question
+            && rig.records.prefix(2).map(\.selected) == ["home", "present"], "The Home frame or the named Dock icon still asked the LLM")
+        try T.expect(visualQuestions.count == 3 && visualQuestions[1] == plan.phases[0].states.first { $0.id == "launcher" }?.question
             && visualQuestions[2].contains("tiktok app is open"), "Screenshot inspection did not follow the current condition and postcondition")
         let unchanged = T.Rig(); unchanged.plan = plan
         unchanged.classifyOverride = rig.classifyOverride
@@ -276,7 +276,7 @@ import Foundation
             spotlight: [("TikTok", 0.1), ("Videos, Music & Live Streams", 0.125), ("Get", 0.11)])
         try T.expect(store.actions.filter { if case .tap = $0 { true } else { false } }.isEmpty
             && store.records.last?.selected == "missing" && store.records.last?.source == .shortCircuit,
-            "An App Store download row was tapped or the missing stop needed Laya")
+            "An App Store download row was tapped or the missing stop needed the LLM")
         let alert = T.Rig(); alert.plan = try PhoneTransactionCompiler.builtIn(goal: "open TikTok", script: nil)!
         alert.locate = { _, _, _ in .action(.tap(0.26, 0.558), reason: "Located") }
         alert.observeOverride = { _, _ in
@@ -348,7 +348,7 @@ import Foundation
                 try T.expect(!question.evidence.contains("Account:"), "Unrelated account status biased the launch check")
                 return "confirmed"
             case "account.start", "account.launcher", "account.profile", "account.profile.verify":
-                throw T.Failure.assertion("\(question.id) asked Laya although OCR and screen state decide it")
+                throw T.Failure.assertion("\(question.id) asked the LLM although OCR and screen state decide it")
             case "account.verifyAccount": throw T.Failure.assertion("Exact account check was sent to a second generic classifier")
             default: throw CancellationError()
             }
@@ -364,19 +364,18 @@ import Foundation
 
         let deferred = T.Rig(); deferred.plan = plan(account)
         deferred.observeOverride = { _, _ in
-            let home = deferred.actions.filter { $0 == .home }.count >= 2
-            return .init(state: home ? .home : .foregroundApp, appCardsVisible: false,
-                evidence: home ? "Home Screen with TikTok in the Dock." : "Safari is open on a news page.")
+            .init(state: .foregroundApp, appCardsVisible: false, evidence: "Safari is open on a news page.")
         }
         deferred.classifyOverride = { question in
             switch question.id {
-            case "account.start.verify": return deferred.actions.count >= 2 ? "confirmed" : "failed"
+            case "account.start.verify": return "failed"
             default: throw CancellationError()
             }
         }
         try await T.rejects { _ = try await deferred.run(workflow: .warmUp, script: script) }
-        try T.expect(deferred.actions == [.home, .home, .tap(0.5, 0.5)] && deferred.records.contains { $0.state == "launcher" && $0.selected == "present" },
-            "A Home gesture swallowed by the app stopped the run instead of being resent once")
+        try T.expect(deferred.actions == Array(repeating: .press(.assistiveTouch), count: 1 + PhoneVisualRunner.maximumRestarts)
+            && !deferred.records.contains { $0.state == "launcher" && $0.selected == "present" },
+            "An unopened AssistiveTouch menu allowed a Home tap or exceeded bounded recovery")
 
         let resumed = T.Rig(); resumed.plan = plan(account)
         resumed.observeOverride = { _, _ in .init(state: .foregroundApp, appCardsVisible: false, evidence: "TikTok Profile is open.") }
@@ -407,9 +406,9 @@ import Foundation
             }
         }
         try await T.rejects { _ = try await recovered.run(workflow: .warmUp, script: script) }
-        try T.expect(recovered.actions.prefix(3) == [.tap(0.5, 0.5), .tap(0.5, 0.5), .home] && recovered.accountCalls == 2
+        try T.expect(recovered.actions == [.tap(0.5, 0.5), .tap(0.5, 0.5)] && recovered.accountCalls == 2
             && recovered.questions.contains { $0.id == "suggestion.start" },
-            "An uncertain search did not restart from Home, re-verify the account, and continue past search")
+            "An uncertain search did not re-verify the visible account and continue without leaving the app")
 
         let store = try WarmUpContractStore(data: Data(contentsOf: URL(fileURLWithPath: "Contracts/warmup-tasks.json")))
         let dismiss = regions([("9:41", 0.02), ("Turn on notifications", 0.55), ("Get notified when friends post", 0.6), ("Turn on", 0.7), ("Not now", 0.76)])
@@ -450,7 +449,7 @@ import Foundation
             if question.id == "account.profile", blank.questions.filter({ $0.id == "account.profile" }).count > 1 { throw CancellationError() }
             if question.id == "account.profile" {
                 try T.expect(question.options.map(\.id) == ["splash", "tabs", "profile", "prompt", "back", "unknown"],
-                    "A frame without readable text did not leave splash and tabs to Laya: \(question.options.map(\.id))")
+                    "A frame without readable text did not leave splash and tabs to the LLM: \(question.options.map(\.id))")
                 return "splash"
             }
             if question.id.hasSuffix(".verify") { return "confirmed" }
@@ -483,8 +482,8 @@ import Foundation
             return question.id == "account.start" ? "home" : "absent"
         }
         try await T.rejects { _ = try await failedSearch.run(workflow: .warmUp, script: script) }
-        try T.expect(failedSearch.actions == [.press(.search), .home, .press(.search), .home, .press(.search)],
-            "Unopened Spotlight allowed typing, resent Search without restarting, or restarted more than twice")
+        try T.expect(failedSearch.actions == [.press(.search), .press(.search), .press(.search)],
+            "Unopened Spotlight allowed typing, sent a blind Home gesture, or restarted more than twice")
 
         let closedSearch = T.Rig(); closedSearch.plan = plan(account); closedSearch.accountOutcome = .unreadable
         closedSearch.classifyOverride = failedSearch.classifyOverride
@@ -493,7 +492,8 @@ import Foundation
             return .init(state: open ? .spotlight : .home, appCardsVisible: false, evidence: "Current screen", keyboardVisible: open ? true : nil)
         }
         try await T.rejects { _ = try await closedSearch.run(workflow: .warmUp, script: script) }
-        try T.expect(Array(closedSearch.actions.prefix(4)) == [.press(.search), .press(.selectAll), .typeText("TikTok"), .home]
+        try T.expect(Array(closedSearch.actions.prefix(3)) == [.press(.search), .press(.selectAll), .typeText("TikTok")]
+            && !closedSearch.actions.contains(.home)
             && closedSearch.actions.filter { $0 == .typeText("TikTok") }.count == 1
             && !closedSearch.questions.contains { $0.id == "account.query" || $0.id == "account.replace" },
             "Spotlight did not select any old query before typing on verified frames, or retyped instead of restarting from Home")
@@ -505,7 +505,7 @@ import Foundation
                 regions: regions([("Enter Passcode", 0.22)]) + (1...9).map { .init(text: "\($0)", confidence: 0.99,
                     bounds: CGRect(x: 0.2 + 0.2 * Double(($0 - 1) % 3), y: 0.4 + 0.1 * Double(($0 - 1) / 3), width: 0.05, height: 0.03)) })
         }
-        locked.classifyOverride = { _ in throw T.Failure.assertion("A readable passcode keypad asked Laya") }
+        locked.classifyOverride = { _ in throw T.Failure.assertion("A readable passcode keypad asked the LLM") }
         try await T.rejects { _ = try await locked.run(workflow: .warmUp, script: script) }
         try T.expect(locked.actions.isEmpty && locked.records.first?.selected == "blocked" && locked.records.first?.source == .shortCircuit,
             "A lock screen received input or a recovery Home gesture")
@@ -547,14 +547,14 @@ import Foundation
                 return "other"
             }
             _ = try await rig.run()
-            try T.expect(rig.questions.count == 1 && rig.records.first?.source == .laya, "Signal, video, or keyboard gates were not applied before Laya")
+            try T.expect(rig.questions.count == 1 && rig.records.first?.source == .llm, "Signal, video, or keyboard gates were not applied before the LLM")
         }
         let signaled = T.Rig(); signaled.plan = gated
         signaled.observeOverride = { _, _ in screen() }
         signaled.readTextOverride = { frame, platform in .init(sourceID: frame.sourceID, capturedAt: frame.capturedAt, platform: platform, regions: tabs) }
         _ = try await signaled.run()
         try T.expect(signaled.questions.isEmpty && signaled.records.first?.selected == "tabs" && signaled.records.first?.source == .shortCircuit,
-            "The only survivor with a matched positive signal still asked Laya")
+            "The only survivor with a matched positive signal still asked the LLM")
         let stop = single([.init(id: "empty", condition: "No results", command: nil, expected: "", next: "$stop", signal: .noResults),
                            .init(id: "post", condition: "A post", command: nil, expected: "", next: "$done")])
         let textless = T.Rig(); textless.plan = stop
@@ -591,14 +591,14 @@ import Foundation
             .init(id: "app", condition: "An app", command: nil, expected: "", next: "$done", requiredScreens: [.foregroundApp])])
         let open = T.Rig(); open.plan = partition
         open.observeOverride = { _, _ in screen() }
-        open.classifyOverride = { _ in throw T.Failure.assertion("A partitioned app frame asked Laya") }
+        open.classifyOverride = { _ in throw T.Failure.assertion("A partitioned app frame asked the LLM") }
         _ = try await open.run()
         try T.expect(open.questions.isEmpty && open.records.map(\.source) == [.shortCircuit] && open.records.first?.selected == "app",
             "A single partitioned survivor was not selected deterministically")
         let alert = T.Rig(); alert.plan = partition
         alert.observeOverride = { _, _ in screen(.dialog) }
         alert.classifyOverride = { question in
-            try T.expect(question.options.map(\.id) == ["blocked", "unknown"], "A stop branch was not left to Laya")
+            try T.expect(question.options.map(\.id) == ["blocked", "unknown"], "A stop branch was not left to the LLM")
             return nil
         }
         try await T.rejects { _ = try await alert.run() }
@@ -620,8 +620,9 @@ import Foundation
     static func deterministicVerification() async throws {
         let tap = PhoneTransactionPlan.Command(kind: .tap, value: "Target", destination: "", seconds: 0)
         func verify(_ branch: PhoneTransactionPlan.Branch, observation: PhoneScreenObservation = screen(),
-                    ocr: [PhonePlaybackTracker.TextRegion] = [], unchanged: Bool = false) async throws -> T.Rig {
+                    ocr: [PhonePlaybackTracker.TextRegion] = [], unchanged: Bool = false, confirmed: Bool = true) async throws -> T.Rig {
             let rig = T.Rig(); rig.plan = single([branch])
+            rig.classifyOverride = { $0.id.hasSuffix(".verify") ? (confirmed ? "confirmed" : "pending") : "go" }
             rig.observeOverride = { _, _ in observation }
             rig.readTextOverride = { frame, platform in .init(sourceID: frame.sourceID, capturedAt: frame.capturedAt, platform: platform, regions: ocr) }
             if unchanged { rig.captureOverride = { try T.frame(after: $0) } }
@@ -636,20 +637,22 @@ import Foundation
         let elsewhere = try await verify(open)
         try T.expect(elsewhere.actions == [.tap(0.5, 0.5)],
             "A tap that changed the page without opening a video was repeated on the new page: \(elsewhere.actions)")
-        for branch in [PhoneTransactionPlan.Branch(id: "go", condition: "Ready", command: tap, expected: "Typing", next: "$done", expectedKeyboard: true),
-                       .init(id: "go", condition: "Ready", command: tap, expected: "Results", next: "$done", expectedSignal: .resultsTabs)] {
-            let rig = try await verify(branch)
-            try T.expect(rig.actions == [.tap(0.5, 0.5)] && !rig.questions.contains { $0.id.hasSuffix(".verify") }
-                && rig.records.filter { $0.pending == "go" }.count == 3 && rig.records.allSatisfy { $0.pending == nil || $0.source == .deterministic },
-                "A failed deterministic postcondition was confirmed, retried, or sent to Laya")
-        }
+        var hiddenKeyboard = screen()
+        hiddenKeyboard.keyboardVisible = false
+        let keyboard = try await verify(.init(id: "go", condition: "Ready", command: tap, expected: "Typing", next: "$done", expectedKeyboard: true), observation: hiddenKeyboard)
+        try T.expect(keyboard.actions == [.tap(0.5, 0.5)] && !keyboard.questions.contains { $0.id.hasSuffix(".verify") }
+            && keyboard.records.filter { $0.pending == "go" }.count == 3,
+            "A known hidden keyboard passed a keyboard postcondition")
+        let missingOCR = try await verify(.init(id: "go", condition: "Ready", command: tap, expected: "Results", next: "$done", expectedSignal: .resultsTabs), confirmed: false)
+        try T.expect(missingOCR.actions == [.tap(0.5, 0.5)] && missingOCR.questions.contains { $0.id.hasSuffix(".verify") }
+            && missingOCR.trace.last != "completed", "Missing OCR did not defer to visual verification, or model uncertainty was ignored")
         let met = try await verify(.init(id: "go", condition: "Ready", command: tap, expected: "No results", next: "$done", expectedSignal: .noResults),
             ocr: regions([("No results for zzqx", 0.3)]))
         try T.expect(met.trace.last == "completed" && !met.questions.contains { $0.id == "task.start.verify" }
-            && met.records.last?.source == .deterministic && met.records.last?.selected == "confirmed", "A met postcondition was not confirmed without Laya")
-        let unchanged = try await verify(.init(id: "go", condition: "Ready", command: tap, expected: "Next screen", next: "$done"), unchanged: true)
-        try T.expect(unchanged.actions == [.tap(0.5, 0.5)] && !unchanged.questions.contains { $0.id.hasSuffix(".verify") }
-            && unchanged.trace.last != "completed", "A tap that left the screen unchanged was confirmed")
+            && met.records.last?.source == .deterministic && met.records.last?.selected == "confirmed", "A met postcondition was not confirmed without the LLM")
+        let unchanged = try await verify(.init(id: "go", condition: "Ready", command: tap, expected: "Next screen", next: "$done"), unchanged: true, confirmed: false)
+        try T.expect(unchanged.actions == [.tap(0.5, 0.5)] && unchanged.questions.contains { $0.id.hasSuffix(".verify") }
+            && unchanged.trace.last != "completed", "An unverified transition was accepted or a pixel fingerprint decided instead of the model")
         let waited = try await verify(.init(id: "go", condition: "Loading", command: .init(kind: .wait, value: "", destination: "", seconds: 0.25),
             expected: "Loaded", next: "$done"), unchanged: true)
         try T.expect(waited.trace.last == "completed", "An unchanged frame after a wait was treated as pending")
@@ -674,8 +677,8 @@ import Foundation
         let blank = T.Rig(); blank.plan = plan
         blank.observeOverride = { _, _ in screen() }
         try await T.rejects { _ = try await blank.run(workflow: .warmUp, script: .init(network: .x, activity: .watch, itemLimit: 5, duration: 300)) }
-        try T.expect(blank.actions == [.home, .home] && blank.questions.filter { $0.id == "advance.start" }.count == 3,
-            "An unreadable item identity stopped the run instead of restarting without a swipe")
+        try T.expect(blank.actions.isEmpty && blank.questions.filter { $0.id == "advance.start" }.count == 3,
+            "An unreadable item identity sent an input instead of rechecking the screen")
     }
 
     static func runnerOwnedFailures() async throws {
@@ -694,7 +697,7 @@ import Foundation
         missing.failure = .init(stepID: "search", failureModeID: "search-not-focused", uncertain: false, terminal: false, detection: "",
             recovery: "", evidence: "", probabilities: [:], margin: 1, threshold: 0.12, promptHash: "fixture")
         let noRecovery = await message(missing, instagram)
-        try T.expect(!noRecovery.contains("No saved recovery") && missing.actions == [.home, .home]
+        try T.expect(!noRecovery.contains("No saved recovery") && missing.actions.isEmpty
             && missing.failureSteps.filter { $0.0 == .search }.count == 9 && missing.failureSteps.allSatisfy { $0.1 == .foregroundApp },
             "A non-terminal mode without a same-id branch stopped instead of retrying and restarting")
 
@@ -714,7 +717,7 @@ import Foundation
             try await T.rejects { _ = try await rig.run(workflow: .warmUp, script: instagram) }
             try T.expect(rig.records.last?.phase == "consume" && rig.records.last?.source == .shortCircuit && rig.records.last?.selected == owned
                 && !rig.questions.contains { $0.id == "consume.start" } && !rig.failureSteps.contains { $0.0 == .consume },
-                "The runner asked Laya about \(owned) instead of reading the observation")
+                "The runner asked the LLM about \(owned) instead of reading the observation")
         }
 
         let typed = PhoneTransactionPlan.Phase(id: "search", entry: "start", states: [.init(id: "start", maximumVisits: 3, branches: [
@@ -730,7 +733,8 @@ import Foundation
             }
             try await T.rejects { _ = try await rig.run(workflow: .warmUp, script: instagram) }
             try T.expect(rig.questions.contains { $0.id == "open.start" } == visible
-                && rig.actions.contains(.home) == !visible, "A typeText Laya confirmed was accepted without the query in the search field")
+                && !rig.actions.contains(.home) && rig.actions.filter { $0 == .typeText("latte art") }.count == 1 && rig.accountCalls == 1,
+                "A typeText the LLM confirmed was accepted without the query in the search field")
         }
 
         let x = WarmUpScript(network: .x, activity: .watch, itemLimit: 2, duration: 300)
@@ -744,7 +748,8 @@ import Foundation
                     regions: regions([("Jane Doe @janedoe · 2h", 0.16), ("Latte post number \(post)", 0.19)]))
             }
             let result = await message(rig, x)
-            try T.expect(moves ? result.isEmpty && rig.actions == [.swipe(.up)] : rig.actions.first == .swipe(.up) && rig.actions.contains(.home),
+            try T.expect(moves ? result.isEmpty && rig.actions == [.swipe(.up)]
+                : rig.actions.first == .swipe(.up) && rig.accountCalls > 1 && !rig.actions.contains(.home),
                 "A compiled scroll that showed the same post was confirmed as the next item")
         }
 
@@ -800,7 +805,7 @@ import Foundation
 
         let blank = T.Rig(); blank.plan = try PhoneTransactionCompiler.builtIn(goal: "open TikTok", script: nil)!
         blank.observeOverride = { _, _ in .init(state: .unknown, appCardsVisible: false, evidence: "A dark transition frame.") }
-        blank.classifyOverride = { _ in throw T.Failure.assertion("A frame without any offered branch asked Laya") }
+        blank.classifyOverride = { _ in throw T.Failure.assertion("A frame without any offered branch asked the LLM") }
         try await T.rejects { _ = try await blank.run() }
         try T.expect(blank.captures == 3 && blank.actions.isEmpty && blank.records.count == 3 && blank.records.allSatisfy { $0.selected == nil },
             "A frame no branch accepts ended the open-app workflow instead of being observed again")
@@ -819,7 +824,7 @@ import Foundation
         try T.expect(toggling.actions == [.tap(0.5, 0.5)], "A runner-owned recovery ignored its contract attempt limit and toggled playback again")
     }
 
-    /// Live 2026-09-27: "swipe up to show next video" compiled to negated conditions Laya scored below "unknown" three times.
+    /// Live 2026-09-27: "swipe up to show next video" compiled to negated conditions the LLM scored below "unknown" three times.
     static func agentGesture() async throws {
         try T.expect(PhoneTransactionCompiler.gesture("swipe up to show next video").map { $0.direction == .up && $0.video } == true
             && PhoneTransactionCompiler.gesture("Swipe left").map { $0.direction == .left && !$0.video } == true
@@ -831,7 +836,7 @@ import Foundation
             .init(state: .foregroundApp, appCardsVisible: false, evidence: "TikTok video player shows a trading chart.",
                 video: .init(creator: "Pat Trading", caption: "Swing trading step by step", progress: 0.2, durationSeconds: nil, playing: true))
         }
-        rig.classifyOverride = { question in throw T.Failure.assertion("A lone swipe asked Laya \(question.id)") }
+        rig.classifyOverride = { question in throw T.Failure.assertion("A lone swipe asked the LLM \(question.id)") }
         let result = try await rig.run()
         try T.expect(result.contains("completed") && rig.actions == [.swipe(.up)] && rig.questions.isEmpty,
             "The swipe request was not one deterministic swipe confirmed by the playing video: \(rig.actions)")
@@ -843,9 +848,7 @@ import Foundation
                 Branch(id: "loading", condition: "A loading indicator is visible over a vertical video feed.", command: nil, expected: "", next: "inspect"),
                 Branch(id: "unsupported", condition: "Neither an unobstructed identifiable video nor a loading vertical video feed is visible.",
                     command: nil, expected: "", next: "$stop")])])])
-        try T.expect(PhoneTransactionCompiler.negatedConditions(compiled).count == 2
-            && PhoneTransactionCompiler.negatedConditions(rig.plan).isEmpty,
-            "The live compiled plan's negated conditions were not caught for a rewrite")
+        try compiled.validate()
     }
 
     /// Live 2026-09-27: "when the vidoe is done, sipe up to show the next video" compiled to Replay/Pause-control conditions that
@@ -876,7 +879,7 @@ import Foundation
                         caption: reading.creator.isEmpty ? "" : "Swing trading setup \(reading.creator == "A" ? "one" : "two") explained",
                         progress: reading.progress, durationSeconds: duration, playing: reading.playing))
             }
-            rig.classifyOverride = { question in throw T.Failure.assertion("Watching, then swiping asked Laya \(question.id)") }
+            rig.classifyOverride = { question in throw T.Failure.assertion("Watching, then swiping asked the LLM \(question.id)") }
             var outcome = ""
             do { outcome = try await rig.run() } catch let failure as T.Failure { throw failure } catch { outcome = "stopped: \(error.localizedDescription)" }
             return (rig, outcome)
@@ -930,14 +933,16 @@ import Foundation
             }
             try await T.rejects { _ = try await rig.run(workflow: .warmUp, script: script) }
             let dismissed = rig.records.filter { $0.selected == "dismiss" }
+            try T.expect(rig.metrics?.locationCalls == rig.locatorCalls,
+                         "Interrupt locator requests were omitted from run performance")
             if closable {
                 try T.expect(dismissed.count == 1 && rig.actions.count == 3 && !rig.actions.contains(.home)
                     && rig.records.contains { $0.state == "profile" && $0.pending == "tabs" && $0.selected == "confirmed" }
                     && rig.accountCalls > 0,
                     "An icon-only sheet over the profile was not closed once before verifying the account: \(rig.actions)")
             } else {
-                try T.expect(dismissed.isEmpty && rig.actions.contains(.home) && rig.actions.filter { $0 != .home }.count == 2,
-                    "A sheet without a safe close control was tapped instead of restarting from Home: \(rig.actions)")
+                try T.expect(dismissed.isEmpty && rig.actions.count == 2 && !rig.actions.contains(.home),
+                    "A sheet without a safe close control triggered an ungrounded recovery input: \(rig.actions)")
             }
         }
     }
@@ -949,7 +954,7 @@ import Foundation
         }
         _ = try await rig.run()
         try T.expect(rig.records.map(\.sequence) == [1, 2] && rig.records.map(\.question?.id) == ["task.start", "task.start.verify"]
-            && rig.records.allSatisfy { $0.source == .laya && $0.probabilities?["go"] == 0.9 && $0.margin == 0.5 && $0.signals.contains(.noResults) }
+            && rig.records.allSatisfy { $0.source == .llm && $0.probabilities?["go"] == 0.9 && $0.margin == 0.5 && $0.signals.contains(.noResults) }
             && rig.records[1].pending == "go" && rig.records[1].selected == "confirmed" && rig.records[0].regions.first?.text == "No results for zzqx"
             && rig.records.allSatisfy { $0.run.hasSuffix("-prompt") && $0.run == rig.records[0].run },
             "Semantic If decisions were not captured with their question, scores, OCR, and signals")
@@ -967,7 +972,7 @@ import Foundation
         try T.expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("0001.jpg").path)
             && (try Data(contentsOf: folder.appendingPathComponent("0002.jpg"))) == frame.jpegData
             && question?["id"] as? String == "task.start.verify" && (question?["options"] as? [Any])?.count == 3
-            && saved?["source"] as? String == "laya" && (saved?["signals"] as? [String])?.contains("noResults") == true
+            && saved?["source"] as? String == "llm" && (saved?["signals"] as? [String])?.contains("noResults") == true
             && (saved?["observation"] as? [String: Any])?["state"] as? String == "home", "Capture journal files are incomplete")
         SemanticIfCaptureJournal(directory: URL(fileURLWithPath: "/dev/null/capture")).write(rig.records[0], jpeg: frame.jpegData)
     }

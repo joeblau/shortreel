@@ -10,6 +10,17 @@ enum DevicePromptExecutorTests {
             transport: .bluetoothHID
         )
 
+        let interactive = RecordingDeviceHost()
+        let start = ContinuousClock.now
+        try await DevicePromptExecutor.dispatchInteractive(.press(.assistiveTouch), using: interactive, on: selectedDevice)
+        try await DevicePromptExecutor.dispatchInteractive(.press(.appSwitcher), using: interactive, on: selectedDevice)
+        try await DevicePromptExecutor.dispatchInteractive(.tap(0.2, 0.3), using: interactive, on: selectedDevice)
+        precondition(ContinuousClock.now - start < .milliseconds(350), "Interactive executor used a fixed sleep")
+        do {
+            try await DevicePromptExecutor.dispatchInteractive(.tap(.nan, 0.3), using: interactive, on: selectedDevice)
+            preconditionFailure("Invalid interactive input reached driver")
+        } catch is PhonePromptPlanningError {}
+        expect(interactive, [.key("assistiveTouch"), .key("appSwitcher"), .tap(.init(x: 0.2, y: 0.3))], on: selectedDevice)
         try await compoundActionsThrowBeforeInput(selectedDevice)
         try await swipeDirections(selectedDevice)
         try await typingPreservesLiteralText(selectedDevice)
@@ -152,6 +163,9 @@ private final class RecordingDeviceHost: DeviceHost {
 
     func connect(_ device: DeviceDescriptor) async throws { }
     func disconnect(_ device: DeviceDescriptor) { }
+    func openAssistiveTouchMenu(on device: DeviceDescriptor) async throws {
+        try record(.key("assistiveTouch"), on: device)
+    }
     func openAppSwitcher(on device: DeviceDescriptor) async throws {
         try record(.key("appSwitcher"), on: device)
     }

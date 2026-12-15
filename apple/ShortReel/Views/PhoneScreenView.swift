@@ -13,45 +13,35 @@ struct PhoneScreenView: View {
         let capture = deviceManager.screenCapture(for: device)
         let prompt = deviceManager.promptSession(for: device)
 
-        InspectorSection("Phone Screen") {
-            if capture.latestFrame != nil {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(.green)
-                        .frame(width: 8, height: 8)
-                    Text(deviceManager.visionProvider == .onDevice
-                        ? "Live screen · processed on this Mac" : "Live screen")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+        InspectorSection("Phone Screen", symbol: "rectangle.on.rectangle") {
+            if capture.isRunning {
+                HStack {
+                    Text(deviceManager.visionProvider == .onDevice ? "USB · On this Mac" : "USB screen")
+                    Spacer()
+                    InspectorStatus(title: "Live", color: .green)
                 }
-            } else if capture.isRunning {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Waiting for the iPhone screen…")
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text("For requests that need to see the phone, connect \(device.name) by USB, unlock it, and confirm Trust. Direct commands already work over Bluetooth.")
-                    .font(.callout)
+            } else if capture.isStarting {
+                Label("Starting live view…", systemImage: "iphone")
+            } else if capture.authorizationStatus == .restricted {
+                Text("Camera access is restricted on this Mac. ShortReel needs it for USB video.")
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !capture.isRunning {
-                if capture.sources.isEmpty {
-                    Text("No USB iPhone screen found.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Picker("Screen", selection: $selectedSourceID) {
-                        Text("Choose an iPhone").tag("")
-                        ForEach(capture.sources) { source in
-                            Text(source.name).tag(source.id)
-                        }
+            } else if capture.authorizationStatus != .authorized {
+                Text("Allow Camera access on this Mac to see the iPhone’s USB screen. Bluetooth controls work separately.")
+                    .foregroundStyle(.secondary)
+            } else if capture.sources.isEmpty {
+                Text("Connect \(device.name) by USB, unlock it, then tap Trust on the phone and refresh.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Screen", selection: $selectedSourceID) {
+                    Text("Choose an iPhone").tag("")
+                    ForEach(capture.sources) { source in
+                        Text(source.name).tag(source.id)
                     }
-                    .labelsHidden()
-                    .accessibilityLabel("Screen for \(device.name)")
                 }
+                .labelsHidden()
+                .accessibilityLabel("Screen for \(device.name)")
+                .frame(maxWidth: .infinity)
+                .disabled(busy || prompt.isRunning)
             }
 
             HStack(spacing: 8) {
@@ -59,8 +49,9 @@ struct PhoneScreenView: View {
                     Button("Disconnect Screen") {
                         Task { await deviceManager.stopScreen(for: device) }
                     }
+                    .glassAction()
                 } else if capture.authorizationStatus == .notDetermined {
-                    Button("Allow Screen Access") {
+                    Button("Allow Screen Access", systemImage: "video") {
                         Task {
                             busy = true
                             _ = await capture.requestCameraAuthorization()
@@ -68,14 +59,16 @@ struct PhoneScreenView: View {
                             busy = false
                         }
                     }
+                    .glassAction(primary: true)
                     .disabled(busy)
                 } else if capture.authorizationStatus == .denied || capture.authorizationStatus == .restricted {
-                    Button("Camera Settings") {
+                    Button("Camera Settings", systemImage: "gearshape") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                } else {
+                    .glassAction(primary: true)
+                } else if !capture.sources.isEmpty {
                     Button("Connect Screen") {
                         Task {
                             busy = true
@@ -86,13 +79,28 @@ struct PhoneScreenView: View {
                             catch { setupError = error.localizedDescription }
                         }
                     }
+                    .glassAction(primary: true)
                     .disabled(selectedSourceID.isEmpty || busy || capture.isStarting || prompt.isRunning)
                 }
 
-                Button("Refresh") { Task { await refresh() } }
-                    .disabled(busy || capture.isStarting || prompt.isRunning)
-
-                if busy || capture.isStarting { ProgressView().controlSize(.small) }
+                if busy || capture.isStarting {
+                    Spacer(minLength: 0)
+                    ProgressView().controlSize(.small)
+                } else {
+                    let onlyRefresh = capture.authorizationStatus == .authorized && !capture.isRunning && capture.sources.isEmpty
+                    if !onlyRefresh { Spacer(minLength: 0) }
+                    Button { Task { await refresh() } } label: {
+                        if onlyRefresh {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .glassAction()
+                    .accessibilityLabel("Refresh screens")
+                    .help("Refresh screens")
+                    .disabled(prompt.isRunning)
+                }
             }
 
             if let error = setupError ?? deviceManager.screenConnectionErrors[device.identifier] ?? capture.errorMessage {

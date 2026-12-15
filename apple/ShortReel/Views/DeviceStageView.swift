@@ -17,6 +17,7 @@ struct DeviceStageView: View {
     @State private var postInstructions = ""
     @State private var contentType: ContentCreationType = .slideshow
     @State private var slideshow = SlideshowConfiguration()
+    @State private var contentPersona: Persona?
 
     var body: some View {
         let session = deviceManager.promptSession(for: device)
@@ -62,13 +63,6 @@ struct DeviceStageView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(16)
-                }
-
-                if let notice = deviceManager.semanticIfState.localChecksOffNotice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 16)
                 }
 
                 DeviceRunQueueView(session: session)
@@ -149,7 +143,7 @@ struct DeviceStageView: View {
     }
 
     private func warmUpPlan(for persona: Persona, platform: Platform) -> WarmUpPlan? {
-        warmUpPlans.first { $0.persona?.persistentModelID == persona.persistentModelID && $0.platform == platform }
+        WarmUpPlan.matching(in: warmUpPlans, for: persona, platform: platform, handle: warmUp.normalizedHandle)
     }
 
     private func prepareWarmUp() {
@@ -164,34 +158,35 @@ struct DeviceStageView: View {
     }
 
     private func applyWarmUpDefaults() {
-        guard let persona = warmUpPersona, persona.isLive else {
-            warmUp.profileName = ""
-            warmUp.profileHandle = ""
-            warmUp.profileNarrative = ""
-            return
-        }
-        warmUp.platform = persona.network
-        warmUp.profileName = persona.displayName
-        warmUp.profileHandle = persona.handle
-        warmUp.profileNarrative = persona.narrative
-        postInstructions = warmUpPlan(for: persona, platform: warmUp.platform)?.postInstructions ?? ""
-        if let plan = warmUpPlan(for: persona, platform: warmUp.platform) {
-            warmUp.phaseIndex = plan.currentPhaseIndex
-            warmUp.sessionMinutes = plan.lastSessionMinutes
-            warmUp.itemsToView = plan.lastItemsToView
-            warmUp.niche = plan.niche
-        } else {
-            warmUp.phaseIndex = 0
-            if warmUp.niche.isEmpty {
-                warmUp.niche = defaultNiche(for: persona)
-            }
-        }
+        let platform = warmUp.platform
+        warmUp = WarmUpConfiguration()
+        warmUp.activity = warmUpActivity
+        warmUp.platform = platform
+        postInstructions = ""
+        guard let persona = warmUpPersona, persona.isLive, let profile = persona.taskProfile else { return }
+        let handles = WarmUpPlan.handles(in: warmUpPlans, for: persona, platform: platform)
+        warmUp.profileName = profile.category
+        warmUp.profileHandle = handles.count == 1 ? handles[0] : ""
+        warmUp.profileNarrative = profile.description
+        applyAccountSettings(warmUpPlan(for: persona, platform: platform))
     }
 
-    private func defaultNiche(for persona: Persona) -> String {
-        persona.narrative
-            .split(separator: ".").first
-            .map(String.init) ?? ""
+    private func applyAccountSettings(_ plan: WarmUpPlan?) {
+        let defaults = WarmUpConfiguration()
+        postInstructions = plan?.postInstructions ?? ""
+        warmUp.contentInstructions = ""
+        warmUp.niche = plan?.niche ?? warmUp.profileName
+        warmUp.phaseIndex = plan?.currentPhaseIndex ?? defaults.phaseIndex
+        warmUp.sessionMinutes = plan?.lastSessionMinutes ?? defaults.sessionMinutes
+        warmUp.itemsToView = plan?.lastItemsToView ?? defaults.itemsToView
+    }
+
+    private func chooseAccount(_ handle: String) {
+        guard let persona = warmUpPersona else { return }
+        let previous = warmUpPlan(for: persona, platform: warmUp.platform)
+        warmUp.profileHandle = handle
+        let next = warmUpPlan(for: persona, platform: warmUp.platform)
+        if previous != next { applyAccountSettings(next) }
     }
 
     private func warmUpConfiguration(session: DevicePromptSession) -> some View {
@@ -206,17 +201,6 @@ struct DeviceStageView: View {
 
             Form {
                 agentProfileSection
-
-                Section {
-                    Picker("Platform", selection: $warmUp.platform) {
-                        ForEach(WarmUpPlaybook.platforms, id: \.self) { platform in
-                            Text(platform.displayName).tag(platform)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(warmUpPersona != nil)
-                    .onChange(of: warmUp.platform) { _, _ in applyWarmUpDefaults() }
-                }
 
                 Section {
                     Picker("Phase", selection: $warmUp.phaseIndex) {
@@ -319,9 +303,9 @@ struct DeviceStageView: View {
         }
     }
 
-    private var agentProfileSection: some View {
-        Section("Agent profile") {
-            Picker("Profile", selection: $warmUpPersona) {
+    @ViewBuilder private var agentProfileSection: some View {
+        Section("Persona") {
+            Picker("Persona", selection: $warmUpPersona) {
                 Text("None").tag(Persona?.none)
                 ForEach(personas.filter { $0.isLive && $0.isActive }, id: \.persistentModelID) { persona in
                     Text(persona.label).tag(Persona?.some(persona))
@@ -335,6 +319,32 @@ struct DeviceStageView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
             }
+        }
+        Section {
+            Picker("Platform", selection: $warmUp.platform) {
+                ForEach(WarmUpPlaybook.platforms, id: \.self) { platform in
+                    Text(platform.displayName).tag(platform)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: warmUp.platform) { _, _ in applyWarmUpDefaults() }
+            TextField("Account handle", text: Binding(get: { warmUp.profileHandle }, set: chooseAccount),
+                      prompt: Text("@username"))
+                .disabled(warmUpPersona == nil)
+            if let persona = warmUpPersona {
+                let handles = WarmUpPlan.handles(in: warmUpPlans, for: persona, platform: warmUp.platform)
+                if handles.count > 1 {
+                    Menu("Saved accounts") {
+                        ForEach(handles, id: \.self) { handle in
+                            Button("@\(handle)") { chooseAccount(handle) }
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Account for this task")
+        } footer: {
+            Text("ShortReel verifies this handle before acting. Each account has a separate schedule.")
         }
     }
 
@@ -435,6 +445,7 @@ struct DeviceStageView: View {
             modelContext.insert(plan)
             return plan
         }()
+        plan.accountHandle = warmUp.normalizedHandle
         plan.niche = warmUp.niche
         plan.lastSessionMinutes = warmUp.sessionMinutes
         plan.lastItemsToView = warmUp.itemsToView
@@ -443,8 +454,15 @@ struct DeviceStageView: View {
         return plan
     }
 
+    private var draftConfiguration: SlideshowConfiguration {
+        var draft = slideshow
+        if let contentPersona, contentPersona.isLive { draft.persona = contentPersona.taskProfile }
+        return draft
+    }
+
     private func contentConfiguration(session: DevicePromptSession) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let draft = draftConfiguration
+        return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Create Content").font(.title2.bold())
                 Text("Configure a draft for \(device.name).")
@@ -454,6 +472,9 @@ struct DeviceStageView: View {
 
             Form {
                 Section("Content") {
+                    LabeledContent("Persona") {
+                        TaskPersonaPicker(selection: $contentPersona)
+                    }
                     Picker("Type", selection: $contentType) {
                         ForEach(ContentCreationType.allCases) { type in
                             Text(type.title).tag(type)
@@ -498,7 +519,7 @@ struct DeviceStageView: View {
                 Text("Saved as a draft for you to review before publishing.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                if let reason = unavailableReason(session) ?? slideshow.validationMessage {
+                if let reason = unavailableReason(session) ?? draft.validationMessage {
                     Text(reason)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -508,13 +529,13 @@ struct DeviceStageView: View {
                         .keyboardShortcut(.cancelAction)
                     Spacer()
                     Button(session.isRunning || session.queuePaused ? "Queue Draft" : "Create Draft") {
-                        guard slideshow.validationMessage == nil,
+                        guard draft.validationMessage == nil,
                               unavailableReason(session) == nil else { return }
-                        run(.createContent, details: slideshow.brief)
+                        run(.createContent, details: draft.brief)
                         editingWorkflow = nil
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(slideshow.validationMessage != nil || unavailableReason(session) != nil)
+                    .disabled(draft.validationMessage != nil || unavailableReason(session) != nil)
                 }
             }
             .padding(24)

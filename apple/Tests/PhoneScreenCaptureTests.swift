@@ -46,8 +46,8 @@ struct PhoneScreenCaptureTests {
             let image = CIImage(color: CIColor(red: 0.1, green: 0.3, blue: 0.5)).cropped(to:
                 CGRect(x: 0, y: 0, width: dimensions.0, height: dimensions.1))
             let capturedAt = Date()
-            guard let frame = PhoneScreenFrameEncoder.encode(image, using: context,
-                capturedAt: capturedAt, sourceID: modernPhone),
+            guard let preview = PhoneScreenFrameEncoder.preview(image, using: context,
+                capturedAt: capturedAt, sourceID: modernPhone), let frame = preview.encoded(),
                   let source = CGImageSourceCreateWithData(frame.jpegData as CFData, nil),
                   let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                 fatalError("Phone-sized image must encode and decode.")
@@ -57,6 +57,13 @@ struct PhoneScreenCaptureTests {
             expect(max(decoded.width, decoded.height) <= 1280, "JPEG longest edge must be bounded")
             expect(frame.sourceID == modernPhone && frame.capturedAt == capturedAt,
                    "encoding must preserve source identity and capture timestamp")
+            expect(frame.id == preview.id && frame.cgImage === preview.cgImage,
+                   "a planner frame must use the exact rendered preview")
+        }
+
+        if CommandLine.arguments.contains("--synthetic-only") {
+            print("Synthetic phone screen tests passed (size, orientation, JPEG, identity, preview reuse).")
+            return
         }
 
         let service = PhoneScreenCaptureService()

@@ -6,7 +6,10 @@ final class RunnerDeviceHost: DeviceHost {
     private let continuation: AsyncStream<DeviceHostEvent>.Continuation
     private let runner: any PhoneRunnerServing
 
-    init(runner: any PhoneRunnerServing) {
+    private let batchText: Bool
+
+    init(runner: any PhoneRunnerServing, batchText: Bool = false) {
+        self.batchText = batchText
         let (stream, continuation) = AsyncStream<DeviceHostEvent>.makeStream()
         self.events = stream
         self.continuation = continuation
@@ -53,6 +56,11 @@ final class RunnerDeviceHost: DeviceHost {
     }
 
     func type(_ text: String, on device: DeviceDescriptor) async throws {
+        if batchText, (1...100).contains(text.utf8.count), text.utf8.allSatisfy({ (32...126).contains($0) }) {
+            try Task.checkCancellation()
+            try await runner.type(TypeRequest(text: text))
+            return
+        }
         try await KeyboardTyping.run(text) { character in
             try await runner.type(TypeRequest(text: String(character)))
         }

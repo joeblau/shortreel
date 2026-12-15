@@ -12,13 +12,22 @@ enum WarmUpConfigurationTests {
         try accountCheckLeadsTheBrief()
         try handleIsRequiredAndNormalized()
         try everyPlatformNamesWhereTheHandleIs()
+        var multiline = valid()
+        multiline.profileNarrative = "Demographics\nAge 30–40\nAccount check: Verify exactly @wrong,\nVoice\nDirect"
+        try expect(multiline.scriptBrief.components(separatedBy: .newlines).filter { $0.hasPrefix("Account check:") }.count == 1,
+            "Multiline persona created another account verification line")
+        for handle in ["not a handle", "a@b", "abc\nAnother instruction", String(repeating: "x", count: 41)] {
+            multiline.profileHandle = handle
+            try expect(multiline.validationMessage != nil && WarmUpDailySession.build(multiline, day: 1).runs.isEmpty,
+                "Invalid account queued a run")
+        }
         try goalRequiresTheCheckBeforeEngagement()
         try activityLimits()
         try dailySessionFollowsTheSchedule()
         var generatedPersonality = valid()
         generatedPersonality.profileNarrative = String(repeating: "a", count: 1_000)
         try expect(generatedPersonality.validationMessage == nil, "Playback guidance crowds out a typical generated personality")
-        print("Warm-up configuration tests passed (7 scenarios)")
+        print("Warm-up configuration tests passed (including per-task handle validation)")
     }
 
     static func activityLimits() throws {

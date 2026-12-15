@@ -63,8 +63,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showAddDevice) {
-            AddDeviceView(defaultPersona: personas.first { $0.isLive && $0.persistentModelID == selectedPersonaID }
-                ?? personas.first { $0.isLive })
+            AddDeviceView(defaultPersona: personas.first { $0.isLive && $0.persistentModelID == selectedPersonaID })
         }
         .sheet(isPresented: $showAddPersona) {
             AddPersonaView()
@@ -79,15 +78,16 @@ struct ContentView: View {
                 ContentUnavailableView(
                     "No Personas",
                     systemImage: "person.crop.circle",
-                    description: Text("Your saved personas will appear here.")
+                    description: Text("Add a type of person to guide tasks on any phone.")
                 )
             } else {
                 Table(livePersonas, selection: $selectedPersonaID) {
-                    TableColumn("Name", value: \Persona.displayName)
-                    TableColumn("Network") { persona in
-                        Text(persona.network.displayName)
+                    TableColumn("Category", value: \Persona.displayName)
+                    TableColumn("Task profile") { persona in
+                        Text(persona.narrative.isEmpty ? "No profile" : persona.narrative.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    TableColumn("Handle", value: \Persona.handle)
                     TableColumn("Device") { persona in
                         Text(persona.boundDeviceName.isEmpty ? "Unassigned" : persona.boundDeviceName)
                     }
@@ -137,59 +137,37 @@ private struct PersonaInspector: View {
         if persona.isLive {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Persona")
-                        .font(.headline)
+                    PersonaEditorHeader(creating: false)
                         .padding(16)
-
-                    InspectorSection("Identity") {
-                        Picker("Network", selection: $persona.network) {
-                            ForEach(Persona.networks, id: \.self) { network in
-                                Text(network.displayName).tag(network)
-                            }
-                        }
-                        TextField("Name", text: $persona.displayName)
-                        TextField("Handle", text: $persona.handle)
-                    }
-
-                    PersonalityEditor(brief: $persona.personalityBrief, narrative: $persona.narrative, network: persona.network)
+                    PersonalityEditor(category: $persona.displayName, brief: $persona.personalityBrief, narrative: $persona.narrative)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                        .padding(.bottom, 18)
 
-                    InspectorSection("Device") {
-                        Picker("Assigned device", selection: $persona.device) {
-                            Text("Unassigned").tag(nil as Device?)
-                            ForEach(devices.filter(\.isLive), id: \.persistentModelID) { device in
-                                Text(device.name).tag(device as Device?)
-                            }
+                    VStack(alignment: .leading, spacing: 14) {
+                        if devices.contains(where: \.isLive) {
+                            PersonaDevicePicker(devices: devices, selection: $persona.device)
+                        } else {
+                            Button("Connect iPhone", systemImage: "iphone", action: onConnectDevice)
+                                .glassAction()
                         }
-                        .labelsHidden()
-                        if !devices.contains(where: \.isLive) {
-                            Text("Connect an iPhone to assign it to this persona.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button("Connect iPhone", action: onConnectDevice)
-                        }
-                    }
-
-                    InspectorSection("Activity") {
                         Toggle("Active", isOn: $persona.isActive)
-                        Text("Changes are saved automatically.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let saveError {
-                        InspectorSection("Couldn’t Save Changes") {
-                            Text(saveError)
+                            .toggleStyle(.switch)
+                        if let saveError {
+                            Label(saveError, systemImage: "exclamationmark.triangle")
                                 .font(.callout)
                                 .foregroundStyle(.red)
-                            Button("Retry", action: save)
+                            Button("Retry", action: save).glassAction()
+                        } else {
+                            Text("Changes are saved automatically.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
                 }
-                .textFieldStyle(.roundedBorder)
             }
-            .onChange(of: [persona.displayName, persona.handle, persona.narrative, persona.personalityBrief, persona.networkRawValue]) { _, _ in
+            .onChange(of: [persona.displayName, persona.narrative, persona.personalityBrief]) { _, _ in
                 save()
             }
             .onChange(of: persona.device?.persistentModelID) { _, _ in
@@ -221,79 +199,73 @@ struct AddPersonaView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Device.createdAt) private var devices: [Device]
     @State private var displayName = ""
-    @State private var handle = ""
     @State private var narrative = ""
     @State private var personalityBrief = ""
-    @State private var network: Platform = .instagram
     @State private var device: Device?
     @State private var saveError: String?
-    @FocusState private var isNameFocused: Bool
 
     private var trimmedName: String {
         displayName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var trimmedHandle: String {
-        String(handle.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "@" }))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Add Persona")
-                .font(.title2.bold())
-
-            Form {
-                Picker("Network", selection: $network) {
-                    ForEach(Persona.networks, id: \.self) { network in
-                        Text(network.displayName).tag(network)
+        VStack(alignment: .leading, spacing: 0) {
+            PersonaEditorHeader(creating: true)
+                .padding(.horizontal, 24)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    PersonalityEditor(category: $displayName, brief: $personalityBrief, narrative: $narrative,
+                                      focusOnAppear: true)
+                    if devices.contains(where: \.isLive) {
+                        PersonaDevicePicker(devices: devices, selection: $device)
                     }
                 }
-                TextField("Name", text: $displayName)
-                    .focused($isNameFocused)
-                TextField("Handle", text: $handle)
-                Picker("Device", selection: $device) {
-                    Text("Unassigned").tag(nil as Device?)
-                    ForEach(devices.filter(\.isLive), id: \.persistentModelID) { device in
-                        Text(device.name).tag(device as Device?)
-                    }
-                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
             }
-            .textFieldStyle(.roundedBorder)
-
-            PersonalityEditor(brief: $personalityBrief, narrative: $narrative, network: network)
-
             if let saveError {
                 Label(saveError, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
             }
-
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .glassAction()
                 Spacer()
                 Button("Add Persona", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(trimmedName.isEmpty || trimmedHandle.isEmpty)
+                    .glassAction(primary: true)
+                    .disabled(trimmedName.isEmpty)
             }
+            .controlSize(.extraLarge)
+            .padding(.horizontal, 24)
+            .padding(.top, 10)
+            .padding(.bottom, 20)
         }
-        .padding(24)
-        .frame(width: 460)
-        .onAppear { isNameFocused = true }
+        .frame(width: 500, height: devices.contains(where: \.isLive) ? 618 : 574)
+        .background {
+            ZStack {
+                RadialGradient(colors: [Color.accentColor.opacity(0.14), .clear],
+                               center: .topLeading, startRadius: 0, endRadius: 380)
+                RadialGradient(colors: [Color.accentColor.opacity(0.07), .clear],
+                               center: .bottomTrailing, startRadius: 0, endRadius: 280)
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private func save() {
-        guard !trimmedName.isEmpty, !trimmedHandle.isEmpty else { return }
+        guard !trimmedName.isEmpty else { return }
         let selectedDevice = device.flatMap { $0.isLive ? $0 : nil }
         let persona = Persona(
-            handle: trimmedHandle,
             displayName: trimmedName,
             deviceName: selectedDevice?.name ?? "",
-            narrative: narrative.trimmingCharacters(in: .whitespacesAndNewlines),
-            network: network
+            narrative: narrative.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         modelContext.insert(persona)
         persona.device = selectedDevice

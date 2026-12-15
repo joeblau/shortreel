@@ -4,7 +4,7 @@ struct DeviceRunQueueView: View {
     let session: DevicePromptSession
 
     var body: some View {
-        if session.queuedCount > 0 || session.hasUnreviewedRuns || session.persistenceError != nil {
+        if session.queuedCount > 0 || session.entries.contains(where: { $0.status == .needsReview && $0.reviewedAt == nil }) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label("Queue · \(session.queuedCount)", systemImage: "list.bullet")
@@ -18,11 +18,11 @@ struct DeviceRunQueueView: View {
                 if let error = session.persistenceError {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
-                if session.restartRequiresReview {
-                    Text("An earlier run needs review before starting Comment, Post, or an Agent request. Watch can start from the current screen.")
+                if session.restartRequiresReview && session.queueRequiresReview {
+                    Text("Check whether the previous automation finished before resuming it.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("I checked the phone") { session.acknowledgeRestartReview() }
-                } else if session.hasUnreviewedRuns {
+                } else if session.queueRequiresReview {
                     Text("Check interrupted runs on the phone before resuming. Acknowledging a result does not retry it.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if session.queuePaused {

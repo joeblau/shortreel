@@ -40,6 +40,30 @@
     "state" : "The TikTok search page has a focused search field, a Search button, and a You may like list, with the keyboard open."
   },
   {
+    "expected" : "focused",
+    "id" : "search.field",
+    "options" : [
+      {
+        "description" : "The search field already contains exactly swing trading, with suggestions below. Read the field itself, not a suggestion.",
+        "id" : "entered"
+      },
+      {
+        "description" : "The search field is focused and empty (placeholder text is not a query), with the keyboard open.",
+        "id" : "empty"
+      },
+      {
+        "description" : "A focused search field containing text different from swing trading, with the keyboard open.",
+        "id" : "focused"
+      },
+      {
+        "description" : "None of the listed conditions is clearly supported by the current evidence.",
+        "id" : "unknown"
+      }
+    ],
+    "question" : "Does the field already contain exactly swing trading, or is it empty, different, or unfocused?",
+    "state" : "The TikTok search page has a focused search field, a Search button, and a You may like list, with the keyboard open."
+  },
+  {
     "expected" : "suggestions",
     "id" : "suggestion.suggestions",
     "options" : [
@@ -62,6 +86,26 @@
     ],
     "question" : "What is below the search field?",
     "state" : "The search field holds the typed words with a clear button, and a list of search suggestions sits above the keyboard."
+  },
+  {
+    "expected" : "grid",
+    "id" : "open.grid0",
+    "options" : [
+      {
+        "description" : "A relevant uninspected video card with more than 10K hearts, or an unreadable or ambiguous count, is visible.",
+        "id" : "grid"
+      },
+      {
+        "description" : "The results grid has no remaining relevant candidate to inspect on this screen.",
+        "id" : "scroll"
+      },
+      {
+        "description" : "None of the listed conditions is clearly supported by the current evidence.",
+        "id" : "unknown"
+      }
+    ],
+    "question" : "Inspect all visible results top to bottom. Is there an uninspected relevant candidate, or should results scroll? Skip clearly <=10K HEART counts, ads, LIVE and profiles. Grid counts never prove qualification.",
+    "state" : "The Videos tab is selected and two columns of video thumbnails with like counts fill the screen."
   },
   {
     "expected" : "live",
@@ -88,8 +132,48 @@
     "state" : "A LIVE stream is open with a viewer count at the top, floating gifts, and a comment field at the bottom."
   },
   {
+    "expected" : "grid",
+    "id" : "open.grid0",
+    "options" : [
+      {
+        "description" : "A relevant uninspected video card with more than 10K hearts, or an unreadable or ambiguous count, is visible.",
+        "id" : "grid"
+      },
+      {
+        "description" : "The results grid has no remaining relevant candidate to inspect on this screen.",
+        "id" : "scroll"
+      },
+      {
+        "description" : "None of the listed conditions is clearly supported by the current evidence.",
+        "id" : "unknown"
+      }
+    ],
+    "question" : "Inspect all visible results top to bottom. Is there an uninspected relevant candidate, or should results scroll? Skip clearly <=10K HEART counts, ads, LIVE and profiles. Grid counts never prove qualification.",
+    "state" : "The Videos tab is selected and two columns of video thumbnails with like counts fill the screen."
+  },
+  {
+    "expected" : "grid",
+    "id" : "open.grid0",
+    "options" : [
+      {
+        "description" : "A relevant uninspected video card with more than 10K hearts, or an unreadable or ambiguous count, is visible.",
+        "id" : "grid"
+      },
+      {
+        "description" : "The results grid has no remaining relevant candidate to inspect on this screen.",
+        "id" : "scroll"
+      },
+      {
+        "description" : "None of the listed conditions is clearly supported by the current evidence.",
+        "id" : "unknown"
+      }
+    ],
+    "question" : "Inspect all visible results top to bottom. Is there an uninspected relevant candidate, or should results scroll? Skip clearly <=10K HEART counts, ads, LIVE and profiles. Grid counts never prove qualification.",
+    "state" : "The Videos tab is selected and two columns of video thumbnails with like counts fill the screen."
+  },
+  {
     "expected" : "player",
-    "id" : "open.player2",
+    "id" : "open.player0",
     "options" : [
       {
         "description" : "A full-screen video player.",

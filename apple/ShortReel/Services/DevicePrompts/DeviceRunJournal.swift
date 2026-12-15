@@ -13,18 +13,22 @@ struct DeviceRunJournal {
         let playbackEvidence: String?
         let accountCheck: WarmUpAccountDecision?
         let failureCheck: WarmUpFailureDecision?
+        var expectedChange: String? = nil
+        var observedEffect: String? = nil
 
         init(_ step: PhoneVisionStep) {
             id = step.id; number = step.number; action = step.action; detail = step.detail
             capturedAt = step.capturedAt; screenChanged = step.screenChanged; progressNote = step.progressNote
             playbackEvidence = step.playbackEvidence; accountCheck = step.accountCheck
             failureCheck = step.failureCheck
+            expectedChange = step.expectedChange; observedEffect = step.observedEffect
         }
         var restored: PhoneVisionStep {
             var step = PhoneVisionStep(id: id, number: number, action: action, detail: detail, capturedAt: capturedAt,
                   screenChanged: screenChanged, progressNote: progressNote, playbackEvidence: playbackEvidence)
             step.accountCheck = accountCheck
             step.failureCheck = failureCheck
+            step.expectedChange = expectedChange; step.observedEffect = observedEffect
             return step
         }
     }
@@ -45,6 +49,8 @@ struct DeviceRunJournal {
         let scriptCheckpoint: WarmUpScriptCheckpoint?
         let transactionPlan: PhoneTransactionPlan?
         let transactionCheckpoint: PhoneTransactionCheckpoint?
+        var metrics: PhoneRunMetrics? = nil
+        var persona: PersonaProfile? = nil
 
         init(_ entry: DevicePromptEntry) throws {
             id = entry.id; prompt = entry.prompt; status = entry.status; message = entry.message
@@ -55,6 +61,8 @@ struct DeviceRunJournal {
             scriptCheckpoint = entry.scriptCheckpoint
             transactionPlan = entry.transactionPlan
             transactionCheckpoint = entry.transactionCheckpoint
+            metrics = entry.metrics
+            persona = entry.persona
         }
         func restored() throws -> DevicePromptEntry {
             try script?.validate()
@@ -71,7 +79,7 @@ struct DeviceRunJournal {
                 scriptTitle: script?.script.title, scriptProgress: scriptProgress,
                 createdAt: createdAt, updatedAt: updatedAt, reviewedAt: reviewedAt, submission: submission, scriptCheckpoint: scriptCheckpoint,
                 transactionPlan: transactionPlan, transactionCheckpoint: transactionCheckpoint,
-                warmUpScript: script?.script, testAppSwitcher: testAppSwitcher)
+                warmUpScript: script?.script, testAppSwitcher: testAppSwitcher, metrics: metrics, persona: persona)
         }
     }
     struct Document: Codable {
@@ -119,6 +127,7 @@ struct DeviceRunJournal {
         let unresolved = saved.entries.contains {
             guard $0.reviewedAt == nil else { return false }
             if $0.submission?.requiresReview == true { return true }
+            if $0.transactionCheckpoint?.isMenuRequest == true { return false }
             guard $0.script?.script.activity != .watch else { return false }
             return $0.status == .needsReview
                 || ($0.status.isActive && $0.transactionPlan == nil && !$0.steps.isEmpty)
@@ -130,6 +139,25 @@ struct DeviceRunJournal {
     func save(_ entries: [DevicePromptEntry], restartRequiresReview: Bool = false) throws {
         let document = Document(deviceIdentifier: deviceIdentifier, entries: try entries.map(Record.init),
             appSessionID: appSessionID, restartRequiresReview: restartRequiresReview)
+        // A delayed background "running" snapshot must never overwrite a newer
+        // completion, cancellation or restart cleanup.
+        try Self.backgroundQueue.sync { try Self.writeDocument(document, to: fileURL) }
+    }
+
+    /// Serializes and writes the journal off the main actor on a low-priority utility queue.
+    func saveInBackground(_ entries: [DevicePromptEntry], restartRequiresReview: Bool = false) {
+        guard let records = try? entries.map(Record.init) else { return }
+        let document = Document(deviceIdentifier: deviceIdentifier, entries: records,
+            appSessionID: appSessionID, restartRequiresReview: restartRequiresReview)
+        let url = fileURL
+        Self.backgroundQueue.async {
+            try? Self.writeDocument(document, to: url)
+        }
+    }
+
+    private static let backgroundQueue = DispatchQueue(label: "com.joeblau.shortreel.run-journal", qos: .utility)
+
+    private static func writeDocument(_ document: Document, to fileURL: URL) throws {
         let data = try JSONEncoder().encode(document)
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
@@ -139,7 +167,7 @@ struct DeviceRunJournal {
 }
 
 struct SemanticIfCaptureRecord: Encodable, Sendable {
-    enum Source: String, Encodable, Sendable { case laya, shortCircuit = "short-circuit", deterministic, account, failure }
+    enum Source: String, Encodable, Sendable { case llm, shortCircuit = "short-circuit", deterministic, account, failure }
     struct Region: Encodable, Sendable {
         let text: String
         let confidence: Float
@@ -164,12 +192,15 @@ struct SemanticIfCaptureRecord: Encodable, Sendable {
     let observation: PhoneScreenObservation
     let regions: [Region]
     let signals: [PhoneScreenSignal]
+    var decisionEvidence: String? = nil
+    var verificationFailure: String? = nil
+    var textReadback: String? = nil
 
     static func run(startedAt date: Date, script: WarmUpScript?, workflow: DeviceWorkflow?) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        return formatter.string(from: date) + "-" + (script?.identifier ?? workflow?.rawValue ?? "prompt")
+        return formatter.string(from: date) + "-" + UUID().uuidString + "-" + (script?.identifier ?? workflow?.rawValue ?? "prompt")
     }
 }
 

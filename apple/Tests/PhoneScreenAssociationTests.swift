@@ -11,6 +11,7 @@ enum PhoneScreenAssociationTests {
     private static let otherAddress = "AA:BB:CC:DD:EE:16"
 
     static func main() {
+        renamedPhonesKeepTheirHardwareRoutes()
         let phone = identity()
         let source = screen()
 
@@ -38,6 +39,20 @@ enum PhoneScreenAssociationTests {
         expect([other, phone], [otherPhysical, physical], "physical-source")
         expect([phone, other], [physical, otherPhysical], "physical-source")
         expect([phone, other], [source, physical], "physical-source")
+        expect([other, phone], [otherPhysical, physical], "physical-source", address: phoneID)
+        expect([phone, other], [physical, otherPhysical], "other-source", address: otherPhoneID)
+        let sameName = identity(id: otherPhoneID, address: otherAddress)
+        let ambiguous = [source, screen(id: secondPrivacyID)]
+        precondition(!PhoneScreenAssociation.allowsSelection(privacyID, for: address, phones: [phone, sameName],
+            sources: ambiguous, automatic: true), "Equal names must not auto-assign screens")
+        precondition(PhoneScreenAssociation.allowsSelection(privacyID, for: address, phones: [phone, sameName],
+            sources: ambiguous, automatic: false), "Manual selection can disambiguate opaque IDs")
+        precondition(!PhoneScreenAssociation.allowsSelection("other-source", for: address, phones: [phone, other],
+            sources: [otherPhysical], automatic: false), "Manual selection cannot steal a physical screen")
+        precondition(!PhoneScreenAssociation.allowsSelection(privacyID, for: otherAddress, phones: [phone, other],
+            sources: [source], automatic: false), "Manual selection cannot steal another phone's named screen")
+        precondition(!PhoneScreenAssociation.allowsSelection(privacyID, for: address, phones: [identity(trusted: false)],
+            sources: [source], automatic: false), "A loss of trust invalidates the binding")
 
         expect([phone, other], [source], privacyID)
         expect([phone], [source, screen(id: secondPrivacyID, name: "Other Phone")], privacyID)
@@ -69,7 +84,32 @@ enum PhoneScreenAssociationTests {
         expect([phone], [source, screen(id: privacyID.lowercased())], nil)
         expect([phone], [physical, screen(id: "duplicate-one", uniqueID: privacyID), screen(id: "duplicate-two", uniqueID: privacyID.lowercased())], nil)
 
-        print("Phone screen association tests passed")
+        print("Phone screen association tests passed (including renamed phones and conflicting control targets)")
+    }
+
+    private static func renamedPhonesKeepTheirHardwareRoutes() {
+        let first = identity(name: "SR2")
+        let second = identity(id: otherPhoneID, name: "SR1", address: otherAddress)
+        let phones = [second, first]
+        let screens = [screen(name: "SR1"), screen(id: secondPrivacyID, name: "SR2")]
+        precondition(PhoneScreenAssociation.trustedName(for: address, phones: phones) == "SR2")
+        precondition(PhoneScreenAssociation.trustedName(for: otherAddress, phones: phones) == "SR1")
+        expect(phones, screens, secondPrivacyID)
+        expect(phones.reversed(), screens.reversed(), privacyID, address: otherAddress)
+        func canControl(_ name: String, _ physicalID: String?, _ inventory: [PhoneScreenPhoneIdentity]) -> Bool {
+            PhoneScreenAssociation.matchesControlTarget(identifier: address, name: name,
+                                                        screenPhoneID: physicalID, phones: inventory)
+        }
+        precondition(!canControl("SR1", phoneID, phones), "Stale pairing label authorized input")
+        precondition(!canControl("SR2", otherPhoneID, phones), "Wrong screen owner authorized input")
+        precondition(canControl("SR2", phoneID, phones))
+        precondition(!canControl("SR2", phoneID, []), "Lost USB identity authorized input")
+        precondition(!canControl("SR2", nil, [identity(name: "SR2", trusted: false)]))
+        precondition(!canControl("SR1", nil, [second]), "Another phone owns the visible name")
+        precondition(canControl("SR2", nil, []), "Standalone Bluetooth pointer test should still work")
+        let duplicate = identity(id: otherPhoneID, name: "SR1", address: address)
+        precondition(PhoneScreenAssociation.trustedName(for: address, phones: [first, duplicate]) == nil)
+        precondition(!canControl("SR2", phoneID, [first, duplicate]))
     }
 
     private static func identity(id: String = phoneID, name: String = "SOCIAL15PRO", address: String? = address, trusted: Bool = true) -> PhoneScreenPhoneIdentity {

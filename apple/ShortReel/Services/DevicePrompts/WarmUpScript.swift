@@ -127,8 +127,8 @@ struct WarmUpScript: Codable, Equatable, Sendable {
             consume = "Watch the current full-screen video TO COMPLETION. Compare timestamped frames and playback progress; an observed ending or verified replay counts once. Resume if paused. A delay or changing pixels alone is not completion. Do not swipe yet."
             advance = "Swipe UP EXACTLY ONCE within the full-screen player to the next video. Then wait and verify a different video is playing. Never scroll a results grid."
         case .instagram:
-            search = "Search Instagram with a simple 1–2 word niche query using typeText, submit, and open the Reels results. Finish when Reel thumbnails are visible."
-            open = "Open a relevant Reel from the top row. Finish when its full-screen player is playing, not a thumbnail preview or Story."
+            search = "Search Instagram with a simple 1–2 word niche query using typeText and submit. Select Reels if that results tab is visible; otherwise use the videos in the For you results. Finish when video thumbnails are visible. Profiles and Accounts are both valid tab labels."
+            open = "Open a relevant Reel or video from the top row of the results. Skip photo-only posts and carousels. Finish when its full-screen player is playing, not a thumbnail preview or Story. Once playing, stay in the watch/advance loop for the remaining session."
             consume = "Watch this Reel to completion. Use playback progress, its ending, or a verified replay as evidence. Resume if paused. Do not swipe yet."
             advance = "Swipe UP EXACTLY ONCE in the Reels player, then verify a different Reel starts playing."
         case .youtube:
@@ -207,7 +207,7 @@ struct WarmUpScriptCursor: Sendable {
     var step: WarmUpScript.Step { script.steps[index] }
     var progress: String {
         "\(script.title) · \(isComplete ? "Complete" : step.title)"
-            + (script.activity == .post ? "" : " · \(itemsCompleted)/\(script.itemLimit) viewed")
+            + (script.activity == .post ? "" : " · \(itemsCompleted)/\(script.itemLimit) completed")
     }
 
     func goal(_ brief: String) -> String {

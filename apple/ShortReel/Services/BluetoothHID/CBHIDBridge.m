@@ -141,6 +141,19 @@ static NSString *CBHIDExactAddress(NSString *address) {
     return result.length == 12 ? result : nil;
 }
 
+// A callback's captured address is not proof that its socket belongs to that phone.
+static BOOL CBHIDChannelBelongsTo(CBL2CAPChannel *channel, NSString *address) {
+    id owner = channel.peer;
+    return [owner respondsToSelector:@selector(addressString)] &&
+           [CBHIDExactAddress([owner addressString]) isEqualToString:address];
+}
+
+static BOOL CBHIDRouteMatches(CBHIDPeerEntry *entry, NSString *address) {
+    return [CBHIDExactAddress(entry.peer.addressString) isEqualToString:address] &&
+           CBHIDChannelBelongsTo(entry.controlChannel, address) &&
+           CBHIDChannelBelongsTo(entry.interruptChannel, address);
+}
+
 static NSString *CBHIDFormattedAddress(NSString *address) {
     NSMutableArray *parts = [NSMutableArray arrayWithCapacity:6];
     for (NSUInteger i = 0; i < address.length; i += 2)
@@ -217,7 +230,7 @@ static NSString *CBHIDFormattedAddress(NSString *address) {
     void (^work)(void) = ^{
         for (NSString *key in self->_entries) {
             CBHIDPeerEntry *entry = self->_entries[key];
-            if (entry.controlSocket && entry.interruptSocket) [addresses addObject:key];
+            if (entry.controlSocket && entry.interruptSocket && CBHIDRouteMatches(entry, key)) [addresses addObject:key];
         }
     };
     if (dispatch_get_specific(CBHIDBridgeQueueKey) == (__bridge void *)self) work();
@@ -229,9 +242,19 @@ static NSString *CBHIDFormattedAddress(NSString *address) {
     __block BOOL sent = NO;
     __block NSError *failure = nil;
     void (^work)(void) = ^{
-        CBHIDPeerEntry *entry = self->_entries[CBHIDNormalizeAddress(address)];
+        NSString *key = CBHIDExactAddress(address);
+        CBHIDPeerEntry *entry = key ? self->_entries[key] : nil;
         if (!entry.controlSocket || !entry.interruptSocket || entry.session.suspended) {
             failure = [NSError errorWithDomain:@"CBHIDBridge" code:3 userInfo:@{NSLocalizedDescriptionKey: @"The phone's Bluetooth control channels are not ready."}];
+            return;
+        }
+        if (!CBHIDRouteMatches(entry, key)) {
+            [entry.controlSocket close];
+            [entry.interruptSocket close];
+            [self->_entries removeObjectForKey:key];
+            [self notifyChannelsForAddress:key];
+            failure = [NSError errorWithDomain:@"CBHIDBridge" code:11 userInfo:@{NSLocalizedDescriptionKey:
+                @"Bluetooth channels do not match this iPhone. Reconnect the selected phone before sending input."}];
             return;
         }
         sent = [entry.interruptSocket writePacket:report maximumSize:entry.interruptChannel.outgoingMTU error:&failure];
@@ -271,7 +294,7 @@ static NSString *CBHIDFormattedAddress(NSString *address) {
     }
     dispatch_async(_queue, ^{
         CBHIDPeerEntry *entry = self->_entries[key];
-        if (entry.controlSocket && entry.interruptSocket) {
+        if (entry.controlSocket && entry.interruptSocket && CBHIDRouteMatches(entry, key)) {
             [self notifyChannelsForAddress:key];
             return;
         }
@@ -345,6 +368,10 @@ static NSString *CBHIDFormattedAddress(NSString *address) {
     if (!request.started || !request.peer || request.peer.state != 2) return;
     CBHIDPeerEntry *entry = _entries[address];
     if (entry.controlSocket && entry.interruptSocket) {
+        if (!CBHIDRouteMatches(entry, address)) {
+            [self failConnectionRequest:address code:11 message:@"Bluetooth could not verify the channels for this iPhone."];
+            return;
+        }
         [_connectionRequests removeObjectForKey:address];
         return;
     }
@@ -545,8 +572,8 @@ static NSString *CBHIDFormattedAddress(NSString *address) {
     CBHIDPeerState *state = [CBHIDPeerState new];
     state.address = address;
     state.name = entry.peer.name ?: @"";
-    state.hasControlChannel = entry.controlSocket != nil;
-    state.hasInterruptChannel = entry.interruptSocket != nil;
+    state.hasControlChannel = entry.controlSocket != nil && CBHIDChannelBelongsTo(entry.controlChannel, address);
+    state.hasInterruptChannel = entry.interruptSocket != nil && CBHIDChannelBelongsTo(entry.interruptChannel, address);
     if (self.onPeerChannelsChanged) self.onPeerChannelsChanged(state);
 }
 
@@ -559,6 +586,12 @@ static NSString *CBHIDFormattedAddress(NSString *address) {
         return;
     }
     if (psm != kHIDControlPSM && psm != kHIDInterruptPSM) return;
+    if (opened && (![CBHIDExactAddress(peer.addressString) isEqualToString:address] ||
+                   !CBHIDChannelBelongsTo(channel, address))) {
+        if (_connectionRequests[address].peer == peer)
+            [self failConnectionRequest:address code:11 message:@"The Bluetooth channel belongs to a different or unidentified phone."];
+        return;
+    }
     [self log:[NSString stringWithFormat:@"%@ L2CAP PSM 0x%04x %@ error=%ld socket=%d", address, psm, opened ? @"opened" : @"closed", errorCode, channel.socketFD]];
     CBHIDPeerEntry *entry = _entries[address];
     if (!entry) {

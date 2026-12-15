@@ -142,6 +142,8 @@ import Foundation
         configuration.caption = "A weekend worth remembering."
         configuration.instructions = "Add a short location label to each slide."
         try expect(configuration.validationMessage == nil, "Rejected a complete slideshow")
+        try expect(!configuration.brief.contains("reference data"), "Unexpected default persona")
+        configuration.persona = PersonaProfile(category: "Weekend hiker", description: "Prefers quiet trails.")
         let valid = configuration
         configuration.slideCount = 1
         try expect(configuration.validationMessage != nil, "Accepted a one-slide slideshow")
@@ -160,7 +162,7 @@ import Foundation
         try expect(session.entries.last?.status == .completed && session.entries.last?.workflow == .createContent,
             "Slideshow did not use the content workflow")
         for detail in ["Destination app: Instagram", "Topic: A weekend in the mountains", "Number of slides: 6",
-                       valid.photoSelection, valid.caption, valid.instructions, "Save as a draft only."] {
+                       valid.photoSelection, valid.caption, valid.instructions, "Weekend hiker", "Prefers quiet trails.", "Save as a draft only."] {
             try expect(rig.compileGoals.first?.contains(detail) == true, "Content workflow lost slideshow setting: \(detail)")
         }
     }

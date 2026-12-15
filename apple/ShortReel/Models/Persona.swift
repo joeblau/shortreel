@@ -1,8 +1,22 @@
 import Foundation
 import SwiftData
 
+/// Value captured at submission. Account identifiers, raw notes and device
+/// bindings never travel with a general Agent request.
+struct PersonaProfile: Codable, Equatable, Sendable {
+    let category: String
+    let description: String
+
+    var reference: String {
+        guard let data = try? JSONEncoder().encode(self) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 @Model
 final class Persona {
+    // Retain the old stored properties so existing SwiftData records and
+    // relationships survive. New profiles have no account or network.
     var handle: String
     var displayName: String
     var deviceName: String
@@ -23,32 +37,38 @@ final class Persona {
     var device: Device?
 
     init(
-        handle: String,
         displayName: String,
-        deviceName: String,
-        narrative: String,
+        deviceName: String = "",
+        narrative: String = "",
         isActive: Bool = true,
-        createdAt: Date = .now,
-        network: Platform = .instagram
+        createdAt: Date = .now
     ) {
-        self.handle = handle
+        self.handle = ""
         self.displayName = displayName
         self.deviceName = deviceName
         self.narrative = narrative
         self.isActive = isActive
         self.createdAt = createdAt
-        self.networkRawValue = network.rawValue
     }
 
-    static let networks: [Platform] = [.tikTok, .instagram, .youtube, .x]
-
-    var network: Platform {
-        get { Platform(rawValue: networkRawValue) ?? socialLinks.first?.platform ?? .instagram }
-        set { networkRawValue = newValue.rawValue }
+    var label: String {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Untitled persona" : name
     }
 
-    /// Name, handle, and network: one person can hold the same handle on several networks.
-    var label: String { "\(displayName) (@\(handle)) · \(network.displayName)" }
+    var taskProfile: PersonaProfile? {
+        let category = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isActive, !category.isEmpty else { return nil }
+        return PersonaProfile(category: category, description: narrative.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Older profiles could have one handle or several platform links. Never
+    /// borrow an account from another platform or guess between multiple links.
+    func previousHandle(for platform: Platform) -> String? {
+        if networkRawValue == platform.rawValue, !handle.isEmpty { return handle }
+        let matches = socialLinks.filter { $0.platform == platform && !$0.handle.isEmpty }
+        return matches.count == 1 ? matches[0].handle : nil
+    }
 
     var boundDeviceName: String {
         guard let device, device.isLive else { return "" }

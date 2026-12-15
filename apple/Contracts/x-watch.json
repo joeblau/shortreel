@@ -107,11 +107,37 @@
         },
         {
           "id": "field",
-          "question": "Is the search field focused?",
+          "question": "Does the field already contain exactly {{query}}, or is it empty, different, or unfocused?",
           "branches": [
             {
+              "id": "entered",
+              "condition": "The search field already contains exactly {{query}}, with suggestions below. Read the field itself, not a suggestion.",
+              "expected": "",
+              "next": "typed",
+              "requiredScreens": [
+                "foregroundApp"
+              ]
+            },
+            {
+              "id": "empty",
+              "condition": "The search field is focused and empty (placeholder text is not a query), with the keyboard open.",
+              "command": {
+                "kind": "typeText",
+                "value": "{{query}}",
+                "destination": "",
+                "seconds": 0
+              },
+              "expected": "The search field contains {{query}}.",
+              "next": "typed",
+              "expectedScreen": "foregroundApp",
+              "requiredScreens": [
+                "foregroundApp"
+              ],
+              "keyboard": true
+            },
+            {
               "id": "focused",
-              "condition": "A focused search field with the keyboard open.",
+              "condition": "A focused search field containing text different from {{query}}, with the keyboard open.",
               "command": {
                 "kind": "press",
                 "value": "selectAll",
