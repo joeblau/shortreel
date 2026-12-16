@@ -1,26 +1,63 @@
-# ShortReel
+<p align="center">
+  <img src="docs/images/shortreel-icon.png" width="96" height="96" alt="">
+</p>
 
-View and control multiple iPhones and Android devices from one Mac. Drag a device header to reorder the gallery. Click its screen to tap, drag to swipe, or use the Home button on its card. Each phone exposes its own actions to macOS Accessibility.
+<h1 align="center">ShortReel</h1>
 
-## Install
+<p align="center">View and control iPhones and Android phones side by side on your Mac.</p>
 
-ShortReel requires an Apple silicon Mac running macOS 15 or later. Install the [Homebrew cask](https://github.com/joeblau/homebrew-hb) with
+## Install with Homebrew
+
+Requires an **Apple silicon Mac running macOS 15 or later**. Install the [Homebrew](https://brew.sh/) cask, then open ShortReel from Applications.
 
 ```sh
 brew install --cask joeblau/hb/shortreel
 ```
 
-To update, run `brew upgrade --cask joeblau/hb/shortreel`. You can also download the signed ZIP from [GitHub Releases](https://github.com/joeblau/shortreel/releases/latest) and move ShortReel to Applications.
+- **First install** — If Homebrew reports an untrusted tap, review the [cask](https://github.com/joeblau/homebrew-hb/blob/main/Casks/shortreel.rb), run `brew trust --cask joeblau/hb/shortreel`, and retry.
+- **Update** — Run `brew upgrade --cask joeblau/hb/shortreel`.
+- **Manual install** — [Download the signed ZIP](https://github.com/joeblau/shortreel/releases/latest), unzip it, and drag ShortReel to Applications.
+
+![ShortReel showing sample screens from two iPhones and one Android phone, each with a Home button and a Forward text field](docs/images/shortreel.png)
 
 ## Connect a phone
 
-- **iPhone** — Unlock the phone, connect a USB data cable and trust the Mac. Click the info button in ShortReel for AssistiveTouch and Bluetooth pairing. Allow Bluetooth for controls and Camera for the USB preview when prompted. macOS may also request Microphone access for the capture device. Keep the USB cable connected. If a preview stops while the phone is locked, unlock it and click Refresh Devices.
-- **Android** — Install Android Platform Tools with `brew install --cask android-platform-tools` or use your Android SDK. Enable USB debugging on the phone and approve the connected Mac.
+### iPhone
 
-Click an editable field on the phone, then paste into **Forward text** below that device. You can also type a line there and press Return. See [phone controls](apple/PhoneControl.md) for gestures, keyboard shortcuts, and accessibility actions.
+USB shows the screen. Bluetooth sends input through AssistiveTouch. Keep the cable connected.
 
-ShortReel's iPhone integration uses undocumented macOS interfaces. Compatibility may change with macOS releases.
+1. Unlock your iPhone, connect it to the Mac with a USB data cable, and tap **Trust** if prompted.
+2. On the iPhone, open **Settings → Accessibility → Touch → AssistiveTouch** and turn it on.
+3. In ShortReel, choose **+ → Connect iPhone**, select the phone, and click **Enable Control**.
+4. On the iPhone’s AssistiveTouch page, open **Devices → Bluetooth Devices** and select your Mac. Click **Home** on the phone’s card to test the connection.
+
+Click **ⓘ** in ShortReel for the setup guide. Allow Bluetooth for control and Camera for the USB preview. macOS may also request Microphone access.
+
+If the preview is blank, unlock the phone and choose **+ → Connect iPhone → USB screen → Allow screen access and refresh**.
+
+### Android
+
+Android uses USB for both the preview and controls. Install Android SDK Platform Tools if needed.
+
+```sh
+brew install --cask android-platform-tools
+```
+
+Turn on **Developer options → USB debugging**, connect the phone with a USB data cable, and approve the Mac on the phone. The phone appears automatically.
+
+## Control a phone
+
+| Action | How |
+| --- | --- |
+| Tap or swipe | Click or drag inside a phone’s preview. Scroll down to swipe up. |
+| Go Home | Click the house above that phone’s screen. |
+| Send text | Select a field on the phone. Paste into **Forward text** to send immediately, or type and press **Return**. |
+| Reorder phones | Drag a device name onto another card. ShortReel remembers the order. |
+
+Each phone has its own macOS Accessibility actions. See [Phone controls](apple/PhoneControl.md) for Skydive examples, clipboard limits, and keyboard shortcuts.
 
 ## Development
 
-Open `apple/ShortReel.xcodeproj` in Xcode and select the macOS ShortReel scheme. Run `apple/Tests/run-release.sh` for the device transport, screen, gesture and clipboard checks. See [publishing releases](apple/Release.md) for signing and distribution.
+Open [ShortReel.xcodeproj](apple/ShortReel.xcodeproj) in Xcode and select the **ShortReel** macOS scheme. Run `apple/Tests/run-release.sh` for the release checks. See [Publishing ShortReel](apple/Release.md) for signing and distribution.
+
+The iPhone integration uses undocumented macOS interfaces. Compatibility may change with macOS updates.
