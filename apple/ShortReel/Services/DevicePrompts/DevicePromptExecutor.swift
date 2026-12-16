@@ -58,13 +58,7 @@ enum DevicePromptExecutor {
             try DevicePromptPlanner.validate(.init(actions: [action]))
             try await host.swipe(from: .init(x: x1, y: y1), to: .init(x: x2, y: y2), on: device)
         case .swipe(let direction):
-            let start: NormalizedPoint, end: NormalizedPoint
-            switch direction {
-            case .up: (start, end) = (.init(x: 0.5, y: 0.75), .init(x: 0.5, y: 0.25))
-            case .down: (start, end) = (.init(x: 0.5, y: 0.25), .init(x: 0.5, y: 0.75))
-            case .left: (start, end) = (.init(x: 0.75, y: 0.5), .init(x: 0.25, y: 0.5))
-            case .right: (start, end) = (.init(x: 0.25, y: 0.5), .init(x: 0.75, y: 0.5))
-            }
+            let (start, end) = direction.endpoints
             try await host.swipe(from: start, to: end, on: device)
         case .press(let key):
             let deviceKey: DeviceKeyboardKey

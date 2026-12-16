@@ -111,14 +111,9 @@ enum DevicePromptPlanner {
             action = .home
         } else if captures(#"^(?:tap|click)(?: (?:at|in))? (?:the )?cent(?:er|re)(?: of (?:the )?screen)?[.!]?$"#, in: step) != nil {
             action = .tap(0.5, 0.5)
-        } else if let match = captures(#"^(swipe|scroll)\s+(up|down|left|right)[.!]?$"#, in: step) {
+        } else if let match = captures(#"^(swipe|scroll)\s+(?:to the )?(up|down|left|right)[.!?]?$"#, in: step) {
             let direction = PhoneSwipeDirection(rawValue: match[1].lowercased())!
-            if match[0].lowercased() == "scroll" {
-                let opposite: [PhoneSwipeDirection: PhoneSwipeDirection] = [.up: .down, .down: .up, .left: .right, .right: .left]
-                action = .swipe(opposite[direction]!)
-            } else {
-                action = .swipe(direction)
-            }
+            action = .swipe(match[0].lowercased() == "scroll" ? direction.opposite : direction)
         } else if let match = captures(#"^press\s+(?:the )?(enter|return|escape|esc|backspace|tab)(?: key)?[.!]?$"#, in: step) {
             let key: PhoneKey = switch match[0].lowercased() {
             case "return", "enter": .enter

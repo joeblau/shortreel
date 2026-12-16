@@ -53,7 +53,7 @@ enum PhoneScreenCaptureError: LocalizedError, Sendable {
         case .notRunning:
             "Connect the selected phone’s USB screen before running a visual request."
         case .frameTimedOut:
-            "No fresh phone screen arrived. Check the USB cable, unlock the phone, and confirm Trust, then try again."
+            "The USB preview stopped receiving new frames. Check that the iPhone is awake and its USB screen is live."
         case .runtime(let message):
             "Phone screen capture stopped: \(message)"
         }

@@ -25,11 +25,18 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>ShortReel uses Bluetooth to expose an AssistiveTouch HID controller for paired iPhones.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>ShortReel reads the screen of your USB-connected iPhone so the agent can see the result of each action. macOS exposes this screen as a camera source.</string>
+	<string>ShortReel reads the screen of your USB-connected iPhone to show its live preview. macOS exposes this screen as a camera source.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Use the Mac microphone for voice instructions when you select the microphone button. macOS also requests microphone permission for the USB iPhone screen feed.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Transcribe your voice instructions on this Mac to start or update a phone task.</string>
+	<string>macOS requests microphone permission for the USB iPhone screen feed.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.joeblau.shortreel.device-card</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+		</dict>
+	</array>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

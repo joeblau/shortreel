@@ -23,6 +23,10 @@ struct PhoneAppSnapshot: Sendable {
     var supportsDirectHome = false
     // Optional task context is kept out of captured screen evidence.
     var persona: PersonaProfile? = nil
+    var viewingContext: String? = nil
+    var sessionContext: String? = nil
+    var sequenceContext: String? = nil
+    var socialContext: String? = nil
 
     var evidence: String {
         struct Evidence: Encodable {

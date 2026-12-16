@@ -47,7 +47,35 @@ enum PhoneFrameSchedulingTests {
         try await cadence()
         try await explicitConsumers()
         try await isolation()
+        try await reconnectBackoff()
         print("Frame scheduling passed (coalescing, adaptive cadence, explicit requests, reconnect, per-phone isolation)")
+    }
+
+    private static func reconnectBackoff() async throws {
+        actor Delays {
+            var values = [Duration]()
+            func record(_ value: Duration) { values.append(value) }
+        }
+        let delays = Delays()
+        let scheduler = DeviceReconnectScheduler { delay in await delays.record(delay) }
+        var a = 0, b = 0
+        for attempt in 1...5 {
+            for _ in 0..<4 { scheduler.schedule("A") { a += 1 } }
+            try await TransactionTestSupport.until { a >= attempt }
+            try check(a == attempt, "Duplicate disconnects spent more than one reconnect attempt")
+        }
+        scheduler.schedule("A") { a += 1 }
+        scheduler.schedule("B") { b += 1 }
+        try await TransactionTestSupport.until { b == 1 }
+        let expected: [Duration] = [1, 2, 4, 8, 16, 1].map { .seconds($0) }
+        let observed = await delays.values
+        try check(a == 5 && observed == expected, "Retry limit or per-phone backoff broke")
+        scheduler.reset("A")
+        scheduler.schedule("A") { a += 100 }
+        scheduler.reset("A")
+        scheduler.schedule("A") { a += 1 }
+        try await TransactionTestSupport.until { a >= 6 }
+        try check(a == 6 && b == 1, "Manual disconnect left a retry alive or reset the wrong phone")
     }
 
     private static func explicitConsumers() async throws {

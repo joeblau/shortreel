@@ -18,6 +18,33 @@ enum PhoneSearchGuidance {
 
 enum PhoneSwipeDirection: String, Sendable, Equatable, CaseIterable {
     case up, down, left, right
+
+    var endpoints: (start: NormalizedPoint, end: NormalizedPoint) {
+        switch self {
+        case .up: (.init(x: 0.5, y: 0.75), .init(x: 0.5, y: 0.25))
+        case .down: (.init(x: 0.5, y: 0.25), .init(x: 0.5, y: 0.75))
+        case .left: (.init(x: 0.75, y: 0.5), .init(x: 0.25, y: 0.5))
+        case .right: (.init(x: 0.25, y: 0.5), .init(x: 0.75, y: 0.5))
+        }
+    }
+
+    /// "Swipe" names the finger motion. "Scroll" names the part of the
+    /// document the user wants to reveal. HID always takes finger motion.
+    var opposite: Self {
+        switch self {
+        case .up: .down
+        case .down: .up
+        case .left: .right
+        case .right: .left
+        }
+    }
+
+    static let guidance = """
+        On this iPhone, swipe means move the finger in the named direction. Scroll names the destination in the content.
+        Scroll down = swipe up, scroll up = swipe down, scroll right = swipe left, scroll left = swipe right.
+        In a full-screen vertical video feed, next is one swipe up and previous is one swipe down. Verify the item changed using its title, creator or caption. Playback movement alone proves nothing.
+        In a left-to-right carousel or on Home, swipe left for the next page and right for the previous page. Check the visible layout first.
+        """
 }
 
 enum PhoneKey: String, Sendable, Equatable, CaseIterable {
@@ -72,6 +99,7 @@ typealias DevicePromptCheckFactory = @MainActor (DeviceActionExpectation) async 
 extension PhonePromptAction {
     var modelInputDescription: String {
         switch self {
+        case .swipe(let direction): return "swipe(\(direction.rawValue)) with finger moving \(direction.rawValue)"
         case .home: return "Home gesture: leave the foreground app; does not close it"
         case .press(.appSwitcher): return "App Switcher gesture: swipe from the bottom edge upward and hold before release"
         case .drag(let x, let y, let endX, let endY),

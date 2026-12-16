@@ -222,7 +222,8 @@ struct PhoneTransactionAnswer: Codable, Equatable, Sendable {
 
 enum PhoneTransactionCompiler {
     static let instructions = """
-        Compile the request into an immutable phone workflow, version 1. Return the supplied JSON schema.
+        Compile the request into an immutable iPhone workflow, version 1. Return the supplied JSON schema.
+        \(PhoneSwipeDirection.guidance)
         Each phase has named states. Each state classifies current visual evidence against mutually exclusive
         branch conditions (max 220 characters each). Each state has a specific classification question,
         such as "Is the TikTok app icon visible?", with concise answer conditions. Name branches after
@@ -334,11 +335,9 @@ extension PhoneTransactionCompiler {
         guard let match = text.range(of: #"(?i)^(swipe|scroll)\s+(up|down|left|right)(\s+(to|for)\s+[\p{L}\p{N}' ,-]{1,80})?[.!]?$"#,
                                      options: .regularExpression) else { return nil }
         let words = text[match].lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        guard var direction = PhoneSwipeDirection(rawValue: words[1]) else { return nil }
-        if words[0] == "scroll" {
-            direction = [PhoneSwipeDirection.up: .down, .down: .up, .left: .right, .right: .left][direction]!
-        }
-        return (direction, text.range(of: #"(?i)\b(video|reel|short|clip|tiktok)s?\b"#, options: .regularExpression) != nil)
+        guard let direction = PhoneSwipeDirection(rawValue: words[1]) else { return nil }
+        let finger = words[0] == "scroll" ? direction.opposite : direction
+        return (finger, text.range(of: #"(?i)\b(video|reel|short|clip|tiktok)s?\b"#, options: .regularExpression) != nil)
     }
 
     /// One swipe with no classifier question: the observed screen state decides, and a video purpose is confirmed by a playing video.
@@ -376,7 +375,7 @@ extension PhoneTransactionCompiler {
         if text.contains("next video") || text.contains("next one") { return .up }
         let parts = text[gesture].split(separator: " ").map(String.init)
         guard let direction = PhoneSwipeDirection(rawValue: parts[1]) else { return nil }
-        return parts[0] == "scroll" ? (direction == .up ? .down : .up) : direction
+        return parts[0] == "scroll" ? direction.opposite : direction
     }
 
     /// Optimal string alignment distance: insertions, deletions, substitutions, and adjacent transpositions.

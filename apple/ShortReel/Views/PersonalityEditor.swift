@@ -4,26 +4,13 @@ import SwiftUI
 struct GlassField: ViewModifier {
     var radius: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
 
     @ViewBuilder func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(macOS 26.0, *), !reduceTransparency {
             content.glassEffect(.regular, in: shape)
-                .overlay {
-                    if contrast == .increased {
-                        shape.strokeBorder(.secondary, lineWidth: 1).allowsHitTesting(false)
-                    } else {
-                        shape.strokeBorder(
-                            LinearGradient(colors: [.white.opacity(0.25), .white.opacity(0.03), .clear, .white.opacity(0.10)],
-                                           startPoint: .top, endPoint: .bottom),
-                            lineWidth: 0.75
-                        ).allowsHitTesting(false)
-                    }
-                }
         } else {
             content.background(Color(nsColor: .textBackgroundColor), in: shape)
-                .overlay { shape.stroke(.secondary.opacity(contrast == .increased ? 1 : 0.35)) }
         }
     }
 }

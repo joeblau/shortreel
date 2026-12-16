@@ -1,6 +1,63 @@
 import CoreGraphics
 import Foundation
 
+/// The Mac clipboard crosses the device boundary as literal keyboard input.
+/// Reject the whole value before typing. A newline could submit a form.
+enum PhonePaste {
+    static func isPaste(_ action: PhonePromptAction) -> Bool {
+        switch action {
+        case .typeText, .press(.paste): true
+        default: false
+        }
+    }
+
+    enum Failure: LocalizedError {
+        case empty, tooLong, unsupported
+
+        var errorDescription: String? {
+            switch self {
+            case .empty: "Copy some text on this Mac first."
+            case .tooLong: "Copy up to \(DevicePromptPlanner.maximumTextLength) characters at a time."
+            case .unsupported: "Use one line of US keyboard text, or copy the text on the phone and choose Paste from Device."
+            }
+        }
+    }
+
+    static func validated(_ text: String?) throws(Failure) -> String {
+        guard let text, !text.isEmpty else { throw .empty }
+        guard text.utf8.count <= DevicePromptPlanner.maximumTextLength else { throw .tooLong }
+        guard text.utf8.allSatisfy({ (32...126).contains($0) }) else { throw .unsupported }
+        guard text.contains(where: { !$0.isWhitespace }) else { throw .empty }
+        return text
+    }
+}
+
+enum PhonePreviewGesture {
+    // A direct swipe targets the display surface, which can be playing a video.
+    // Preserve the local pixel check for taps and for all planner decisions.
+    static func targetMatches(_ displayed: CGImage, _ latest: CGImage, _ action: PhonePromptAction) -> Bool {
+        if case .drag = action {
+            return displayed.width == latest.width && displayed.height == latest.height
+        }
+        return PhoneScreenComparison.targetMatches(displayed, latest, action)
+    }
+
+    static func action(from start: CGPoint, to end: CGPoint, in view: CGSize, image: CGSize) -> PhonePromptAction? {
+        guard min(view.width, view.height, image.width, image.height) > 0 else { return nil }
+        let scale = min(view.width / image.width, view.height / image.height)
+        let width = image.width * scale, height = image.height * scale
+        let origin = CGPoint(x: (view.width - width) / 2, y: (view.height - height) / 2)
+        func point(_ p: CGPoint) -> CGPoint? {
+            let x = (p.x - origin.x) / width, y = (p.y - origin.y) / height
+            guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        guard let first = point(start), let last = point(end) else { return nil }
+        if hypot(end.x - start.x, end.y - start.y) < 5 { return .tap(first.x, first.y) }
+        return .drag(first.x, first.y, last.x, last.y)
+    }
+}
+
 struct PhoneScreenFrame: Identifiable, Sendable, Equatable {
     let id: UUID
     let capturedAt: Date
@@ -185,9 +242,11 @@ struct PhoneMotionGuard {
         return true
     }
 
-    func allows(frame: PhoneScreenFrame, action: PhonePromptAction, latestAt: Date) -> Bool {
+    func allows(frame: PhoneScreenFrame, action: PhonePromptAction, latestAt: Date, advancingVideo: Bool = false) -> Bool {
         guard hasMotion, !invalidated, frame.id == frameID, frame.sourceID == sourceID,
-              latestAt == lastAt, case .tap(let x, let y) = action,
+              latestAt == lastAt else { return false }
+        if advancingVideo && action == .swipe(.up) { return true }
+        guard case .tap(let x, let y) = action,
               (0...1).contains(x), (0...1).contains(y) else { return false }
         let row = Int(y * 64)
         let band = Self.top.contains(row) ? Self.top : Self.bottom
@@ -305,6 +364,7 @@ struct WarmUpFailureDecision: Codable, Equatable, Sendable {
 enum PhoneVisionDecision: Sendable, Equatable {
     case action(PhonePromptAction, reason: String)
     case wait(seconds: Double, reason: String)
+    case view(seconds: Double, creator: String, caption: String)
     case finished(String)
     case needsInput(String)
 
@@ -328,6 +388,12 @@ enum PhoneVisionDecision: Sendable, Equatable {
             guard seconds.isFinite, (0.25...3).contains(seconds) else {
                 throw PhoneVisionError.invalidDecision("Wait between a quarter second and three seconds.")
             }
+        case .view(let seconds, let creator, let caption):
+            guard seconds.isFinite, (0.25...300).contains(seconds), creator.count <= 100, caption.count <= 300 else {
+                throw PhoneVisionError.invalidDecision("Invalid video or viewing time.")
+            }
+            try Self.requireDescription(creator)
+            try Self.requireDescription(caption)
         case .finished(let message), .needsInput(let message):
             try Self.requireDescription(message)
         }
@@ -352,8 +418,8 @@ enum PhoneVisionError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unavailable(let message), .invalidDecision(let message): message
-        case .staleFrame: "A fresh iPhone screen wasn’t available. Reconnect the USB screen and try again."
-        case .sourceChanged: "The screen source changed. Select the screen belonging to this phone and try again."
+        case .staleFrame: "The screen and the planned action no longer matched. Try again from the current screen."
+        case .sourceChanged: "The verified phone screen or input connection changed. Check the selected iPhone and start a new request."
         case .limitReached: "Stopped at the request limit. Review the phone’s screen before continuing."
         case .sessionTimeUp: "The session’s time is up. Review the phone’s screen before continuing."
         }
@@ -361,7 +427,7 @@ enum PhoneVisionError: LocalizedError {
 }
 
 struct PhoneScreenObservation: Codable, Sendable, Equatable {
-    enum State: String, Codable, Sendable {
+    enum State: String, Codable, Sendable, CaseIterable {
         case home, homeEditing, appSwitcher, foregroundApp, spotlight, assistiveTouch, dialog, unknown
     }
     let state: State

@@ -32,7 +32,10 @@ enum PhonePlannerContext {
         Set keyboardVisible true when the on-screen iOS keyboard is open, false when it is not, null if unsure.
         State only what IS visible in checkEvidence; never name absent screens or elements (no "not the Home Screen").
         Keep requested numeric readings such as "Heart count: 25.4K" in evidence instead.
-        If a full-screen video player is visible (a TikTok video, an Instagram Reel, or a YouTube Short),
+        Only provide video for an unobstructed full-screen TikTok video, Instagram Reel or YouTube Short.
+        A TikTok search-result player can retain a Search header and Add comment bar. Exclude grids,
+        comments sheets, ads, LIVE rooms, Instagram Stories, carousels and regular YouTube watch pages.
+        For a qualifying vertical video,
         supply video with the exact creator and caption; when the caption is empty, use the audio line
         (for example "♫ creator · Original audio") as the caption. Supply the observed playhead fraction
         along its progress bar (0...1) and the readable total duration in seconds. Set playing true when
@@ -128,6 +131,7 @@ enum PhonePlannerContext {
     }
 
     static let instructions = """
+        \(PhoneSwipeDirection.guidance)
         The floating AssistiveTouch button may be hidden when Always Show Menu is off. Bluetooth input still works while AssistiveTouch is enabled. Do not treat a hidden button as disabled input or require Always Show Menu to be turned on; use press/assistiveTouch when the menu is needed.
         \(PhoneSearchGuidance.instructions)
         You are the screenshot planner for ShortReel. You observe ONE iPhone; ShortReel executes your chosen phone input. Return only JSON matching the supplied schema. Do not operate the Mac, use tools, inspect files, or execute commands. The attached images contain everything needed.

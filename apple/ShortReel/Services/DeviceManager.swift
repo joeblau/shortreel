@@ -22,10 +22,13 @@ final class DeviceManager {
     @ObservationIgnored private var interactionPlanners: [String: PhoneInteractionPlanner] = [:]
     private(set) var groupRun: PhoneGroupRun?
     private var pointerTests: Set<String> = []
+    private(set) var directInputErrors: [String: String] = [:]
+    private(set) var directInputStatus: [String: String] = [:]
     @ObservationIgnored var runnerProvider: ((DeviceDescriptor) -> (any PhoneRunnerServing)?)?
+    private(set) var attachedPhoneIDs: [String: String] = [:]
     private var manualDisconnects: Set<String> = []
-    private var reconnectAttempts: [String: Int] = [:]
-    @ObservationIgnored private var reconnectTasks: [String: Task<Void, Never>] = [:]
+    private let reconnects = DeviceReconnectScheduler()
+    private let screenReconnects = DeviceReconnectScheduler()
     @ObservationIgnored private var usbWatchTask: Task<Void, Never>?
     private var autoSetupAttempts: [String: Date] = [:]
     @ObservationIgnored private var autoSetupInFlight: Set<String> = []
@@ -157,17 +160,13 @@ final class DeviceManager {
         self.phoneRunners.onAvailabilityChanged = { [weak self] identifier in
             self?.promptSessions.removeValue(forKey: identifier)?.retire(because: "The phone’s input connection changed. Run the request again.")
         }
-        self.visionProvider = UserDefaults.standard.string(forKey: PhoneVisionProvider.preferenceKey)
-            .flatMap(PhoneVisionProvider.init(rawValue:)) ?? .defaultProvider
-        UserDefaults.standard.set(visionProvider.rawValue, forKey: PhoneVisionProvider.preferenceKey)
-        observeAutomation()
+
     }
 
     private var context: ModelContext { container.mainContext }
 
     func start() {
         guard listeners.isEmpty else { return }
-        prepareVisionProvider()
         for host in [bluetoothHost, usbHost] {
             let listener = Task { [weak self, host] in
                 for await event in host.events {
@@ -186,7 +185,7 @@ final class DeviceManager {
             device.connectionState = .disconnected
         }
         try? context.save()
-        for device in devices where canAutoConnect(device) {
+        for device in devices where device.transport == .usb && canAutoConnect(device) {
             connect(device)
         }
 
@@ -195,15 +194,9 @@ final class DeviceManager {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.phoneSetup.refresh()
+                await self.updateUSBAttachments()
                 self.refreshPhoneNames()
                 self.autoConnectUSBPhones()
-                var runnerPhones: [String: String] = [:]
-                let phones = self.screenPhoneIdentities
-                for device in self.allDevices() where device.isLive && !self.manualDisconnects.contains(device.identifier) {
-                    runnerPhones[device.identifier] = PhoneScreenAssociation.selectedPhone(
-                        bluetoothAddress: device.identifier, phones: phones)?.id
-                }
-                await self.phoneRunners.reconcile(runnerPhones)
                 let usbInventory = Set(self.phoneSetup.phones.map {
                     "\($0.id)|\($0.trusted)|\($0.bluetoothAddress ?? "")|\($0.name)"
                 })
@@ -285,6 +278,31 @@ final class DeviceManager {
         }
     }
 
+    private func updateUSBAttachments() async {
+        let phones = screenPhoneIdentities
+        let devices = allDevices().filter { $0.isLive && $0.transport == .bluetoothHID }
+        let previous = attachedPhoneIDs
+        var current: [String: String] = [:]
+        for device in devices {
+            let id = device.identifier
+            current[id] = PhoneScreenAssociation.attachedPhoneID(for: id, phones: phones, previousID: previous[id])
+        }
+        guard current != previous else { return }
+        attachedPhoneIDs = current
+        for device in devices where device.isLive {
+            let id = device.identifier
+            if previous[id] != nil && current[id] == nil {
+                disconnect(device)
+                manualDisconnects.remove(id)
+                directInputErrors[id] = nil
+                directInputStatus[id] = nil
+                await stopScreen(for: device, manual: false)
+            } else if previous[id] == nil && current[id] != nil && !manualDisconnects.contains(id) && canAutoConnect(device) {
+                connect(device)
+            }
+        }
+    }
+
     private func autoConnectUSBPhones() {
         let phones = phoneSetup.phones
         let present = Set(phones.map(\.id))
@@ -335,7 +353,12 @@ final class DeviceManager {
 
     func connect(_ device: Device) {
         guard device.connectionState == .disconnected else { return }
+        reconnects.reset(device.identifier)
         manualDisconnects.remove(device.identifier)
+        startConnection(device)
+    }
+
+    private func startConnection(_ device: Device) {
         connectionErrors[device.identifier] = nil
         device.connectionState = .pairing
         let descriptor = device.descriptor
@@ -344,6 +367,8 @@ final class DeviceManager {
             do {
                 try await host.connect(descriptor)
             } catch {
+                guard device.isLive, device.identifier == descriptor.identifier, !device.isConnected,
+                      !manualDisconnects.contains(descriptor.identifier) else { return }
                 connectionErrors[descriptor.identifier] = error.localizedDescription
                 handle(.connectionChanged(identifier: descriptor.identifier, state: .disconnected))
             }
@@ -352,14 +377,14 @@ final class DeviceManager {
 
     func disconnect(_ device: Device) {
         manualDisconnects.insert(device.identifier)
-        reconnectTasks[device.identifier]?.cancel()
+        reconnects.reset(device.identifier)
         promptSessions[device.identifier]?.cancel(because: "Stopped because the phone was disconnected.")
         connectionErrors[device.identifier] = nil
         host(for: device.transport).disconnect(device.descriptor)
     }
 
     private func canAutoConnect(_ device: Device) -> Bool {
-        device.transport == .usb || host(for: device.transport).canAutoConnect(device.descriptor)
+        device.transport == .usb || (attachedPhoneIDs[device.identifier] != nil && bluetoothHost.canAutoConnect(device.descriptor))
     }
 
     private func scheduleReconnect(for device: Device) {
@@ -367,18 +392,67 @@ final class DeviceManager {
         guard device.isLive,
               !manualDisconnects.contains(identifier),
               canAutoConnect(device) else { return }
-        let attempt = (reconnectAttempts[identifier] ?? 0) + 1
-        guard attempt <= 5 else { return }
-        reconnectAttempts[identifier] = attempt
-        reconnectTasks[identifier]?.cancel()
-        reconnectTasks[identifier] = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(min(30, attempt * 5))) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            guard device.isLive,
+        reconnects.schedule(identifier) { [weak self] in
+            guard let self, device.isLive, device.identifier == identifier,
                   device.connectionState == .disconnected,
-                  !self.manualDisconnects.contains(identifier) else { return }
-            self.connect(device)
+                  !self.manualDisconnects.contains(identifier), self.canAutoConnect(device) else { return }
+            self.startConnection(device)
         }
+    }
+
+    func directConnectionID(for device: Device) -> UUID? {
+        (bluetoothHost as? BluetoothHIDHost)?.connectionID(for: device.descriptor)
+    }
+
+    func directRoute(for device: Device) -> PhoneControlRoute? {
+        let id = device.identifier
+        guard device.isLive, device.isConnected, device.transport == .bluetoothHID,
+              !pointerTests.contains(id), !autoLockRuns.contains(id), activeStages[id] == nil,
+              promptSessions[id]?.isRunning != true, let screen = screenServices[id],
+              let source = screen.selectedSourceID, screen.isRunning,
+              let physical = screenPhoneIDs[id], verifiedScreens[id] == source, screenOwners[source] == id,
+              let connection = (bluetoothHost as? BluetoothHIDHost)?.connectionID(for: device.descriptor)
+        else { return nil }
+        return PhoneControlRoute(deviceID: id, physicalID: physical, sourceID: source,
+                                 stream: screen.streamID, connection: connection)
+    }
+
+    @discardableResult
+    func drive(_ action: PhonePromptAction, on device: Device, route: PhoneControlRoute, displayed: PhoneScreenPreview? = nil) -> Bool {
+        let id = route.deviceID
+        guard directRoute(for: device) == route, controlTargetMatches(device),
+              let screen = screenServices[id], let frame = displayed ?? screen.latestFrame,
+              frame.sourceID == route.sourceID, (-0.1...1.5).contains(-frame.capturedAt.timeIntervalSinceNow),
+              let host = bluetoothHost as? BluetoothHIDHost else {
+            directInputStatus[id] = "Input unavailable"
+            directInputErrors[id] = "Check the live screen and Bluetooth connection."
+            return false
+        }
+        let descriptor = device.descriptor
+        // Share the same per-phone exclusion used by diagnostics and agent startup.
+        pointerTests.insert(id)
+        directInputErrors[id] = nil
+        directInputStatus[id] = PhonePaste.isPaste(action) ? "Pasting…" : "Sending input…"
+        Task {
+            defer { pointerTests.remove(id) }
+            do {
+                guard device.isLive, device.descriptor == descriptor, screen.streamID == route.stream,
+                      host.connectionID(for: descriptor) == route.connection, controlTargetMatches(device),
+                      let latest = screen.latestFrame, latest.sourceID == route.sourceID,
+                      (-0.1...1.5).contains(-latest.capturedAt.timeIntervalSinceNow),
+                      PhonePreviewGesture.targetMatches(frame.cgImage, latest.cgImage, action)
+                else { throw PhoneVisionError.sourceChanged }
+                try await host.dispatch(action, on: descriptor)
+                let after = try await screen.preview(after: Date())
+                guard after.sourceID == route.sourceID, screen.streamID == route.stream,
+                      host.connectionID(for: descriptor) == route.connection else { throw PhoneVisionError.sourceChanged }
+                directInputStatus[id] = "Input sent · preview updated"
+            } catch {
+                directInputStatus[id] = "Input unavailable"
+                directInputErrors[id] = error.localizedDescription
+            }
+        }
+        return true
     }
 
     func testControl(_ device: Device, menu: Bool = false) {
@@ -411,7 +485,7 @@ final class DeviceManager {
                     guard device.descriptor == descriptor, stream == screen.streamID, controlTargetMatches(device) else {
                         throw PhoneVisionError.sourceChanged
                     }
-                    try await host.dispatch(.press(.assistiveTouch), on: descriptor)
+                    try await host.dispatch(PhoneNavigation.button2, on: descriptor)
                     let after = try await screen.capture(after: Date(), settlingFrom: before)
                     let snapshot = try await PhoneAppIntrospector.inspect(after)
                     guard device.descriptor == descriptor, stream == screen.streamID, controlTargetMatches(device) else {
@@ -573,7 +647,8 @@ final class DeviceManager {
             return PhoneControlRoute(deviceID: descriptor.identifier, physicalID: phone,
                 sourceID: source, stream: screen.streamID, connection: connection)
         }, setActive: screen.setAgentActive, watch: screen.watch, unwatch: screen.unwatch,
-           targetIsCurrent: screen.targetIsCurrent, permitsMotion: screen.permitsMotion)
+           targetIsCurrent: screen.targetIsCurrent, permitsMotion: screen.permitsMotion,
+           playerIsCurrent: screen.playerIsCurrent)
         let textReader = PhoneAppIntrospector.TextReader()
         var checking: DevicePromptCheckFactory?
         if let runnerClient {
@@ -782,8 +857,45 @@ final class DeviceManager {
     func screenCapture(for device: Device) -> PhoneScreenCaptureService {
         if let service = screenServices[device.identifier] { return service }
         let service = PhoneScreenCaptureService()
+        let id = device.identifier
+        service.onInterruption = { [weak self] source in
+            guard let self, self.verifiedScreens[id] == source, self.screenOwners[source] == id,
+                  let phone = self.screenPhoneIDs[id] else { return }
+            self.promptSessions[id]?.cancel(because: "The USB preview was interrupted. Start a new request once it’s live.")
+            self.restorePreview(id, source: source, phone: phone)
+        }
         screenServices[device.identifier] = service
         return service
+    }
+
+    /// Capture can fail with no USB inventory change. Restore only the preview.
+    /// A manual stop, replacement stream or changed owner supersedes this retry.
+    private func restorePreview(_ id: String, source: String, phone: String) {
+        guard let screen = screenServices[id], !disabledScreenAutoConnections.contains(id) else { return }
+        let generation = screen.streamID
+        screenReconnects.schedule(id) { [weak self, weak screen] in
+            guard let self, let screen, self.screenServices[id] === screen,
+                  screen.streamID == generation, !screen.isRunning, !screen.isStarting,
+                  !self.disabledScreenAutoConnections.contains(id) else { return }
+            await self.phoneSetup.refresh()
+            let inventory = try? await PhoneScreenCaptureService.discoverSources()
+            guard self.screenServices[id] === screen, screen.streamID == generation,
+                  !screen.isRunning, !screen.isStarting, screen.selectedSourceID == source,
+                  !self.disabledScreenAutoConnections.contains(id),
+                  self.screenConnectionAttempts[id] == nil, self.screenConnectionStops[id] == nil,
+                  let device = self.allDevices().first(where: { $0.isLive && $0.identifier == id }) else { return }
+            if let inventory, self.promptSessions[id]?.isRunning != true, screen.authorizationStatus == .authorized,
+               PhoneScreenAssociation.canRestore(source, physicalID: phone, for: id,
+                   phones: self.screenPhoneIdentities, sources: inventory) {
+                await screen.updateSources(inventory)
+                do {
+                    try await self.connectScreen(for: device, sourceID: source, automatically: true)
+                    return
+                } catch is CancellationError { return }
+                catch { /* connectScreen records the failure. Retry only the same preview. */ }
+            }
+            self.restorePreview(id, source: source, phone: phone)
+        }
     }
 
     private var screenPhoneIdentities: [PhoneScreenPhoneIdentity] {
@@ -913,6 +1025,7 @@ final class DeviceManager {
             throw error
         }
         if !automatically {
+            screenReconnects.reset(identifier)
             disabledScreenAutoConnections.remove(identifier)
             screenConnectionErrors[identifier] = nil
         }
@@ -965,6 +1078,7 @@ final class DeviceManager {
             if automatically { automaticScreens.insert(identifier) } else { automaticScreens.remove(identifier) }
             screenOwners = screenOwners.filter { $0.value != identifier || $0.key == sourceID }
             verifiedScreens[identifier] = sourceID
+            screenReconnects.reset(identifier)
             screenConnectionErrors[identifier] = nil
         } catch {
             guard screenConnectionAttempts[identifier] == attempt else { throw CancellationError() }
@@ -986,6 +1100,7 @@ final class DeviceManager {
         guard device.isLive else { return }
         let identifier = device.identifier
         if manual { disabledScreenAutoConnections.insert(identifier) }
+        screenReconnects.reset(identifier)
         screenConnectionAttempts[identifier] = nil
         let stop = UUID()
         screenConnectionStops[identifier] = stop
@@ -1018,8 +1133,8 @@ final class DeviceManager {
 
     func remove(_ device: Device) {
         manualDisconnects.remove(device.identifier)
-        reconnectAttempts[device.identifier] = nil
-        reconnectTasks.removeValue(forKey: device.identifier)?.cancel()
+        reconnects.reset(device.identifier)
+        screenReconnects.reset(device.identifier)
         autoLockRuns.remove(device.identifier)
         disabledScreenAutoConnections.remove(device.identifier)
         screenConnectionAttempts[device.identifier] = nil
@@ -1048,16 +1163,24 @@ final class DeviceManager {
             try? context.save()
         case .connectionChanged(let identifier, let state):
             guard let device = allDevices().first(where: { $0.identifier == identifier }) else { return }
+            if state == .connected, device.transport == .bluetoothHID,
+               attachedPhoneIDs[identifier] == nil,
+               PhoneScreenAssociation.selectedPhone(bluetoothAddress: identifier, phones: screenPhoneIdentities) == nil {
+                bluetoothHost.disconnect(device.descriptor)
+                return
+            }
             device.connectionState = state
             if state == .disconnected {
                 if device.transport == .bluetoothHID || !runnerActive(for: device.descriptor) {
-                    promptSessions[identifier]?.cancel(because: "Stopped because the phone disconnected.")
+                    let reason = device.transport == .bluetoothHID
+                        ? "Bluetooth input disconnected. The USB preview can stay live. Start a new request when Bluetooth reconnects."
+                        : "Stopped because the phone disconnected."
+                    promptSessions[identifier]?.cancel(because: reason)
                 }
                 scheduleReconnect(for: device)
             }
             if state == .connected {
-                reconnectAttempts[identifier] = 0
-                reconnectTasks[identifier]?.cancel()
+                reconnects.reset(identifier)
                 manualDisconnects.remove(identifier)
                 connectionErrors[identifier] = nil
                 device.lastSeen = .now

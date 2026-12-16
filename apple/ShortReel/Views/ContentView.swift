@@ -2,193 +2,141 @@ import SwiftData
 import SwiftUI
 
 struct ContentView: View {
-    @Query(sort: \Persona.createdAt) private var personas: [Persona]
-    @State private var selectedSection: Section = .devices
-    @State private var showAddDevice = false
-    @State private var showAddPersona = false
-    @State private var selectedPersonaID: PersistentIdentifier?
-    @State private var showPersonaInspector = false
-
-    private enum Section: String, CaseIterable, Identifiable {
-        case devices = "Devices"
-        case personas = "Personas"
-
+    private enum Setup: String, Identifiable {
+        case iphone, android, guide
         var id: Self { self }
     }
 
+    @State private var setup: Setup?
+    @State private var refresh = 0
+
     var body: some View {
-        Group {
-            switch selectedSection {
-            case .devices:
-                DeviceGalleryView {
-                    showAddDevice = true
-                }
-            case .personas:
-                personasView
-            }
-        }
-        .navigationTitle("ShortReel")
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Section", selection: $selectedSection) {
-                    ForEach(Section.allCases) { section in
-                        Text(section.rawValue).tag(section)
+        DeviceGalleryView(refresh: refresh)
+            .navigationTitle("ShortReel")
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { refresh += 1 } label: {
+                        Label("Refresh Devices", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
                     }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-            }
-            if selectedSection == .personas {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showAddPersona = true
+                    .help("Refresh Devices")
+                    Menu {
+                        Button("Connect iPhone…") { setup = .iphone }
+                        Button("Connect Android…") { setup = .android }
                     } label: {
-                        Label("Add Persona", systemImage: "plus")
+                        Label("Add Device", systemImage: "plus")
+                            .labelStyle(.iconOnly)
                     }
-                    .help("Add Persona")
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        if !showPersonaInspector, selectedPersonaID == nil {
-                            selectedPersonaID = personas.first { $0.isLive }?.persistentModelID
-                        }
-                        showPersonaInspector.toggle()
-                    } label: {
-                        Label(showPersonaInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("Add Device")
+                    .help("Add Device")
+                    Button { setup = .guide } label: {
+                        Label("iPhone setup guide", systemImage: "info.circle")
+                            .labelStyle(.iconOnly)
                     }
-                    .keyboardShortcut("i", modifiers: [.command, .option])
-                    .help(showPersonaInspector ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+                    .help("iPhone setup guide")
                 }
             }
-        }
-        .sheet(isPresented: $showAddDevice) {
-            AddDeviceView(defaultPersona: personas.first { $0.isLive && $0.persistentModelID == selectedPersonaID })
-        }
-        .sheet(isPresented: $showAddPersona) {
-            AddPersonaView()
-        }
-    }
-
-    private var personasView: some View {
-        let livePersonas = personas.filter(\.isLive)
-
-        return Group {
-            if livePersonas.isEmpty {
-                ContentUnavailableView(
-                    "No Personas",
-                    systemImage: "person.crop.circle",
-                    description: Text("Add a type of person to guide tasks on any phone.")
-                )
-            } else {
-                Table(livePersonas, selection: $selectedPersonaID) {
-                    TableColumn("Category", value: \Persona.displayName)
-                    TableColumn("Task profile") { persona in
-                        Text(persona.narrative.isEmpty ? "No profile" : persona.narrative.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+            .onReceive(NotificationCenter.default.publisher(for: .connectShortReelDevice)) { _ in setup = .iphone }
+            .sheet(item: $setup) { platform in
+                switch platform {
+                case .guide:
+                    IPhoneSetupGuide { setup = .iphone }
+                case .iphone: AddDeviceView()
+                case .android:
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Connect an Android phone").font(.title2.bold())
+                        Text("Connect the phone with a USB data cable, enable USB debugging in Developer options, and approve this Mac on the phone.")
+                        Text(AndroidADB.executable == nil
+                             ? "Android SDK Platform Tools are required on this Mac."
+                             : "The phone appears in Devices once ShortReel detects the USB connection.")
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack { Spacer(); Button("Done") { setup = nil; refresh += 1 }.keyboardShortcut(.defaultAction) }
                     }
-                    TableColumn("Device") { persona in
-                        Text(persona.boundDeviceName.isEmpty ? "Unassigned" : persona.boundDeviceName)
-                    }
-                    TableColumn("Status") { persona in
-                        Text(persona.isActive ? "Active" : "Paused")
-                            .foregroundStyle(persona.isActive ? .primary : .secondary)
-                    }
+                    .padding(24)
+                    .frame(width: 420)
                 }
             }
-        }
-        .onChange(of: selectedPersonaID) { _, selection in
-            showPersonaInspector = selection != nil
-        }
-        .onChange(of: showPersonaInspector) { _, presented in
-            if !presented { selectedPersonaID = nil }
-        }
-        .onChange(of: livePersonas.map(\.persistentModelID)) { _, ids in
-            if let selectedPersonaID, !ids.contains(selectedPersonaID) {
-                self.selectedPersonaID = nil
-            }
-        }
-        .inspector(isPresented: $showPersonaInspector) {
-            Group {
-                if let persona = livePersonas.first(where: { $0.persistentModelID == selectedPersonaID }) {
-                    PersonaInspector(persona: persona) {
-                        showAddDevice = true
-                    }
-                        .id(persona.persistentModelID)
-                } else {
-                    ContentUnavailableView("No Persona Selected", systemImage: "person.crop.circle", description: Text("Select a persona to configure it."))
-                }
-            }
-            .inspectorColumnWidth(min: 320, ideal: 360, max: 460)
-        }
     }
 }
 
-private struct PersonaInspector: View {
-    @Bindable var persona: Persona
-    var onConnectDevice: () -> Void
-    @Environment(\.modelContext) private var modelContext
-    @Environment(WarmUpAgent.self) private var agent
-    @Query(sort: \Device.createdAt) private var devices: [Device]
-    @State private var saveError: String?
+private struct IPhoneSetupGuide: View {
+    @Environment(\.dismiss) private var dismiss
+    let openSetup: () -> Void
 
     var body: some View {
-        if persona.isLive {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    PersonaEditorHeader(creating: false)
-                        .padding(16)
-                    PersonalityEditor(category: $persona.displayName, brief: $persona.personalityBrief, narrative: $persona.narrative)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 18)
-
-                    VStack(alignment: .leading, spacing: 14) {
-                        if devices.contains(where: \.isLive) {
-                            PersonaDevicePicker(devices: devices, selection: $persona.device)
-                        } else {
-                            Button("Connect iPhone", systemImage: "iphone", action: onConnectDevice)
-                                .glassAction()
-                        }
-                        Toggle("Active", isOn: $persona.isActive)
-                            .toggleStyle(.switch)
-                        if let saveError {
-                            Label(saveError, systemImage: "exclamationmark.triangle")
-                                .font(.callout)
-                                .foregroundStyle(.red)
-                            Button("Retry", action: save).glassAction()
-                        } else {
-                            Text("Changes are saved automatically.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 27, weight: .medium))
+                    .foregroundStyle(.tint)
+                    .frame(width: 50, height: 56)
+                    .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Set up your iPhone").font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("View the screen over USB and control it over Bluetooth.")
+                        .foregroundStyle(.secondary)
                 }
             }
-            .onChange(of: [persona.displayName, persona.narrative, persona.personalityBrief]) { _, _ in
-                save()
+            .padding([.horizontal, .top], 24)
+            .padding(.bottom, 18)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    step(1, "cable.connector", "Connect the USB cable",
+                         "Unlock your iPhone and connect it to this Mac with a data cable. Tap Trust if prompted, then enter your passcode on the iPhone. Leave the cable connected.")
+                    step(2, "hand.tap", "Turn on AssistiveTouch",
+                         "On iPhone, open Settings → Accessibility → Touch → AssistiveTouch. Turn it on and keep that page open.")
+                    step(3, "laptopcomputer", "Select your iPhone on this Mac",
+                         "Click Connect iPhone below. Under Connected by USB, select your phone and click Enable Control. Allow Bluetooth access if asked.")
+                    step(4, "antenna.radiowaves.left.and.right", "Pair with this Mac",
+                         "Turn on Bluetooth on both devices. On the iPhone’s AssistiveTouch page, open Devices → Bluetooth Devices. Select this Mac and follow the prompts.")
+                    step(5, "house", "Try the Home button",
+                         "Look for “Live · USB and Bluetooth” on the card. Click Home and check that your iPhone leaves Settings. For a blank preview, choose + → Connect iPhone → USB screen → Allow screen access and refresh.")
+                }
+                .padding(.horizontal, 16)
+                .background(.background.opacity(0.64), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.horizontal, 24)
             }
-            .onChange(of: persona.device?.persistentModelID) { _, _ in
-                persona.deviceName = persona.device?.name ?? ""
-                save()
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.automatic)
+
+            HStack {
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction).glassAction()
+                Spacer()
+                Button("Connect iPhone…", action: openSetup)
+                    .keyboardShortcut(.defaultAction).glassAction(primary: true)
             }
-            .onChange(of: persona.isActive) { _, active in
-                if active { agent.resume(persona: persona) }
-                else { agent.pause(persona: persona) }
-                save()
-            }
+            .controlSize(.large)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
         }
+        .frame(width: 568, height: min(616, (NSScreen.main?.visibleFrame.height ?? 760) - 80))
+        .background {
+            Color.clear.modifier(GlassField(radius: 24)).allowsHitTesting(false)
+        }
+        .presentationBackground(.clear)
     }
 
-    private func save() {
-        guard persona.isLive else { return }
-        do {
-            try modelContext.save()
-            saveError = nil
-        } catch {
-            saveError = error.localizedDescription
+    private func step(_ number: Int, _ symbol: String, _ title: String, _ instruction: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if number > 1 { Divider().padding(.leading, 34) }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.body.weight(.medium)).foregroundStyle(.tint)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(number). \(title)").font(.headline)
+                    Text(instruction).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 11)
+            .accessibilityElement(children: .combine)
         }
     }
 }

@@ -36,6 +36,8 @@ struct PhonePlannerEscalation: Sendable {
             return .action(action, reason: "Escalated (\(trigger)): \(reason)")
         case .wait(let seconds, let reason):
             return .wait(seconds: seconds, reason: "Escalated (\(trigger)): \(reason)")
+        case .view(let seconds, let creator, let caption):
+            return .view(seconds: seconds, creator: creator, caption: caption)
         case .finished(let result):
             return .finished(result)
         }

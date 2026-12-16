@@ -1,822 +1,542 @@
-import AVFoundation
 import SwiftData
 import SwiftUI
 
+private enum PhoneCardLayout {
+    static let inset: CGFloat = 8
+    static let screenRadius: CGFloat = 18
+    static let screenAspect: CGFloat = 9 / 19.5
+    static let outerRadius = screenRadius + inset
+    static let fieldHeight = 2 * screenRadius
+}
+
+// Keep the live cards in one layout so SwiftUI can animate both sides of a USB change.
+private struct DeviceCardGrid: Layout {
+    let columns: Int
+    let width: CGFloat
+    let spacing: CGFloat
+
+    private func rows(_ views: Subviews) -> [CGFloat] {
+        stride(from: 0, to: views.count, by: columns).map { first in
+            (first..<min(first + columns, views.count)).map { index in
+                views[index].sizeThatFits(.init(width: width, height: nil)).height
+            }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let heights = rows(subviews)
+        return CGSize(width: CGFloat(columns) * (width + spacing) - spacing,
+                      height: heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * spacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for (row, height) in rows(subviews).enumerated() {
+            for column in 0..<columns {
+                let index = row * columns + column
+                guard index < subviews.count else { break }
+                let x = bounds.minX + CGFloat(column) * (width + spacing)
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                                      proposal: .init(width: width, height: nil))
+            }
+            y += height + spacing
+        }
+    }
+}
+
+@MainActor @Observable private final class GalleryDrag {
+    var source: String?
+    var target: String?
+    @ObservationIgnored var frames: [String: CGRect] = [:]
+
+    func update(source: String, at point: CGPoint) {
+        self.source = source
+        target = frames.first { $0.value.contains(point) }?.key
+    }
+
+    func reset() {
+        source = nil
+        target = nil
+    }
+}
+
+private enum GalleryDevice: Identifiable {
+    case iphone(Device)
+    case android(AndroidUSBDevice)
+
+    var id: String {
+        switch self {
+        case .iphone(let device): "iphone/" + device.identifier
+        case .android(let device): "android/" + device.id
+        }
+    }
+}
+
 struct DeviceGalleryView: View {
-    var onAddDevice: () -> Void
+    let refresh: Int
+    @Query(sort: \Device.createdAt) private var saved: [Device]
+    @Environment(DeviceManager.self) private var manager
+    @State private var android: [AndroidUSBDevice] = []
+    @State private var adb = AndroidADB.executable
+    @State private var discoveryError: String?
+    private var iphones: [Device] { saved.filter { $0.isLive && $0.transport == .bluetoothHID && manager.attachedPhoneIDs[$0.identifier] != nil } }
 
-    @Query(sort: \Device.createdAt) private var devices: [Device]
-    @Environment(DeviceManager.self) private var deviceManager
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var promptDevice: Device?
-    @State private var isInspectorPresented = false
-    @State private var inspectorSegment: DeviceInspectorSegment = .agent
-    @State private var refreshRevision = 0
-    @State private var refreshing = false
-    @State private var group = PhoneGroupDraft()
-    private var selectingPhones: Bool { isInspectorPresented && inspectorSegment == .agent && group.isOpen }
+    @State private var drag = GalleryDrag()
+    @Namespace private var slots
+    @AppStorage("deviceGallery.order") private var savedOrder = Data()
 
-    private var liveDevices: [Device] { devices.filter(\.isLive) }
-    private let cardWidth: CGFloat = 260
-    private let columnSpacing: CGFloat = 24
-    private let galleryPadding: CGFloat = 24
-
-    private struct RefreshID: Equatable {
-        let devices: [PersistentIdentifier]
-        let revision: Int
+    private var order: [String] {
+        (try? JSONDecoder().decode([String].self, from: savedOrder)) ?? []
     }
 
-    var body: some View {
-        Group {
-            if liveDevices.isEmpty {
-                ContentUnavailableView {
-                    Label("No Phones", systemImage: "iphone")
-                } description: {
-                    Text("Connect an iPhone to see its screen and give it instructions.")
-                } actions: {
-                    Button("Connect iPhone", action: onAddDevice)
-                }
-            } else {
-                GeometryReader { geometry in
-                    let columns = galleryColumns(for: geometry.size.width)
-
-                    ScrollView {
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
-                            ForEach(liveDevices, id: \.persistentModelID) { device in
-                                if device.isLive {
-                                    DeviceScreenCard(
-                                        device: device,
-                                        width: cardWidth,
-                                        isSelected: selectingPhones ? group.selection.contains(device.identifier)
-                                            : isInspectorPresented && promptDevice == device,
-                                        selectingPhones: selectingPhones,
-                                        onToggle: {
-                                            guard (deviceManager.groupProgress?.running ?? 0) == 0 else { return }
-                                            group.toggle(device)
-                                        },
-                                        onPrompt: {
-                                            if !selectingPhones, isInspectorPresented, promptDevice == device, inspectorSegment == .agent {
-                                                isInspectorPresented = false
-                                            } else {
-                                                group.isOpen = false
-                                                promptDevice = device
-                                                inspectorSegment = .agent
-                                                isInspectorPresented = true
-                                            }
-                                        },
-                                        onSettings: {
-                                            promptDevice = device
-                                            inspectorSegment = .settings
-                                            isInspectorPresented = true
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        .padding(galleryPadding)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: columns.count)
-                    }
-                }
-            }
-        }
-        .onChange(of: liveDevices.map(\.identifier)) { _, identifiers in
-            group.selection.formIntersection(identifiers)
-            group.choices = group.choices.filter { identifiers.contains($0.key) }
-            if identifiers.isEmpty { group = PhoneGroupDraft() }
-            if promptDevice?.isLive == false {
-                promptDevice = nil
-                isInspectorPresented = false
-            }
-        }
-        .navigationTitle("ShortReel")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    if selectingPhones {
-                        group.isOpen = false
-                    } else {
-                        if promptDevice?.isLive != true { promptDevice = liveDevices.first }
-                        inspectorSegment = .agent
-                        isInspectorPresented = true
-                        group.isOpen = true
-                    }
-                } label: {
-                    Label(selectingPhones ? "Done" : "Select Phones", systemImage: "checkmark.circle")
-                        .labelStyle(.titleAndIcon)
-                }
-                .help("Give several iPhones the same request")
-                .disabled(liveDevices.isEmpty)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    refreshRevision += 1
-                } label: {
-                    Label("Refresh Screens", systemImage: "arrow.clockwise")
-                }
-                .disabled(refreshing)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: onAddDevice) {
-                    Label("Connect iPhone", systemImage: "plus")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    toggleInspector()
-                } label: {
-                    Label(isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
-                }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .help(isInspectorPresented ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
-            }
-        }
-        .task(id: RefreshID(devices: liveDevices.map(\.persistentModelID), revision: refreshRevision)) {
-            refreshing = true
-            await deviceManager.refreshDeviceScreens()
-            if !Task.isCancelled { refreshing = false }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
-            refreshRevision += 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
-            refreshRevision += 1
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { refreshRevision += 1 }
-        }
-        .inspector(isPresented: $isInspectorPresented) {
-            DevicePromptInspector(device: promptDevice, devices: liveDevices, segment: $inspectorSegment, group: $group)
-        }
-        .onChange(of: inspectorSegment) { previous, _ in
-            if previous == .settings { refreshRevision += 1 }
-        }
-        .onChange(of: isInspectorPresented) { _, presented in
-            if !presented, inspectorSegment == .settings { refreshRevision += 1 }
-        }
+    private var devices: [GalleryDevice] {
+        let attached = iphones.map(GalleryDevice.iphone) + android.map(GalleryDevice.android)
+        let ranked = order.compactMap { id in attached.first { $0.id == id } }
+        return ranked + attached.filter { device in !ranked.contains { $0.id == device.id } }
     }
 
-    private func galleryColumns(for width: CGFloat) -> [GridItem] {
-        let availableWidth = max(0, width - galleryPadding * 2)
-        let count = max(1, Int((availableWidth + columnSpacing) / (cardWidth + columnSpacing)))
-        return Array(
-            repeating: GridItem(.fixed(cardWidth), spacing: columnSpacing, alignment: .top),
-            count: min(count, max(1, liveDevices.count))
+    // Drop zones stay in their original grid slots while the cards slide between them.
+    private func previewSlot(for id: String) -> String {
+        let ids = devices.map(\.id)
+        guard let source = drag.source, let target = drag.target,
+              let from = ids.firstIndex(of: source), let to = ids.firstIndex(of: target) else { return id }
+        var preview = ids
+        preview.insert(preview.remove(at: from), at: to)
+        return preview.firstIndex(of: id).map { ids[$0] } ?? id
+    }
+
+    private func move(_ id: String, onto target: String) -> Bool {
+        let visible = devices.map(\.id)
+        guard id != target, let from = visible.firstIndex(of: id),
+              let to = visible.firstIndex(of: target) else { return false }
+        var reordered = visible
+        reordered.insert(reordered.remove(at: from), at: to)
+        return save(reordered, replacing: visible)
+    }
+
+    private func save(_ reordered: [String], replacing visible: [String]) -> Bool {
+        // Keep the slots of temporarily unplugged devices in the saved order.
+        let known = order
+        let slots = known + visible.filter { !known.contains($0) }
+        let replacement = Dictionary(uniqueKeysWithValues: zip(visible, reordered))
+        let result = slots.map { replacement[$0] ?? $0 }
+        guard let data = try? JSONEncoder().encode(result) else { return false }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) { savedOrder = data }
+        return true
+    }
+
+    private var attachmentTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .offset(y: 12).combined(with: .scale(scale: 0.96, anchor: .top)).combined(with: .opacity),
+            removal: .scale(scale: 0.92, anchor: .top).combined(with: .opacity)
         )
     }
 
-    private func toggleInspector() {
-        if isInspectorPresented {
-            isInspectorPresented = false
-            return
+    @ViewBuilder private func card(_ entry: GalleryDevice) -> some View {
+        switch entry {
+        case .iphone(let device):
+            AppleRemoteCard(device: device, cardID: entry.id)
+        case .android(let device):
+            if let adb {
+                AndroidRemoteCard(device: device, adb: adb, cardID: entry.id)
+                    .id([device.id, device.transport ?? "", device.state])
+            }
         }
-        if promptDevice == nil || promptDevice?.isLive == false { promptDevice = liveDevices.first }
-        isInspectorPresented = true
-    }
-}
-
-private struct PhoneGroupDraft {
-    var isOpen = false
-    var selection: Set<String> = []
-    var choices: [String: PhonePersonaChoice] = [:]
-    var prompt = ""
-
-    mutating func toggle(_ device: Device) {
-        if !selection.insert(device.identifier).inserted { selection.remove(device.identifier) }
-    }
-}
-
-private struct PhoneGroupComposer: View {
-    let devices: [Device]
-    @Binding var group: PhoneGroupDraft
-    @Environment(DeviceManager.self) private var manager
-    @Query(sort: \Persona.displayName) private var personas: [Persona]
-    @State private var addingFor: String?
-    @FocusState private var focused: Bool
-
-    private var selected: [Device] { devices.filter { group.selection.contains($0.identifier) } }
-    private var ready: [Device] { selected.filter { manager.promptSession(for: $0).groupUnavailableReason == nil } }
-    private var running: Bool { (manager.groupProgress?.running ?? 0) > 0 }
-    private var goal: String { group.prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var tooLong: Bool { goal.count > DevicePromptPlanner.maximumPromptLength }
-
-    private func resolution(_ device: Device) -> PhonePersonaChoice.Resolution {
-        group.choices[device.identifier, default: .assigned].resolve(for: device, among: personas)
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                if running {
-                    ProgressView().controlSize(.small)
-                    Text("Running objective").font(.headline)
-                } else {
-                    Button("Select Ready") {
-                        group.selection = Set(devices.filter { manager.promptSession(for: $0).groupUnavailableReason == nil }.map(\.identifier))
-                    }
-                    Button("Clear") { group.selection.removeAll() }
-                        .disabled(group.selection.isEmpty)
-                }
-                Spacer()
-                Button("Done") { group.isOpen = false }
-            }
-            .glassAction()
-            .padding(.horizontal, 16)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(running ? selected : devices, id: \.persistentModelID) { device in
-                        phoneRow(device)
-                    }
-                    if !running && !selected.isEmpty {
-                        Menu {
-                            personaOptions(for: selected)
-                        } label: {
-                            Label("Set personas for selection", systemImage: "person.2")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .font(.callout)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 2)
-            }
-            if let run = manager.groupRun, let progress = manager.groupProgress {
-                HStack {
-                    Text(summary(progress, skipped: run.skipped.count))
-                        .font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                    Spacer()
-                    if running {
-                        Button("Stop Group", systemImage: "stop.fill", role: .destructive) { manager.stopGroup() }
-                            .glassAction()
-                            .fixedSize()
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-            if !running { objective }
-        }
-        .padding(.bottom, 16)
-        .onAppear {
-            if running, let run = manager.groupRun {
-                group.selection = Set(run.requests.keys).union(run.skipped.keys)
-                    .intersection(devices.map(\.identifier))
-            }
-        }
-        .sheet(isPresented: Binding(get: { addingFor != nil }, set: { if !$0 { addingFor = nil } })) {
-            AddPersonaView { persona in
-                if let id = addingFor { group.choices[id] = .specific(persona.persistentModelID) }
-            }
-        }
-    }
-
-    private func phoneRow(_ device: Device) -> some View {
-        let id = device.identifier
-        let session = manager.promptSession(for: device)
-        let selected = group.selection.contains(id)
-        let choice = resolution(device)
-        let reason = session.groupUnavailableReason
-        let entry = manager.groupRun?.requests[id].flatMap { request in session.entries.last { $0.id == request } }
-        return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                group.toggle(device)
-            } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3).foregroundStyle(selected ? Color.accentColor : .secondary)
-                    Text(device.name).font(.headline).lineLimit(1)
-                    Spacer()
-                    if running, let entry {
-                        InspectorStatus(title: entry.status.displayName, color: entry.status.isActive ? .accentColor : .secondary)
-                    } else {
-                        InspectorStatus(title: reason == nil ? "Ready" : "Unavailable", color: reason == nil ? .green : .orange)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(running)
-            .accessibilityValue(selected ? "Selected" : "Not selected")
-            if running, let entry {
-                if let persona = entry.persona { Label(persona.category, systemImage: "person.crop.circle") }
-                Text(entry.message).foregroundStyle(.secondary).lineLimit(3)
-            } else if running, let skipped = manager.groupRun?.skipped[id] {
-                Text(skipped).foregroundStyle(.secondary)
-            } else {
-                if let reason { Text(reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                if selected {
-                    Menu {
-                        personaOptions(for: [device])
-                        Divider()
-                        Button("Add Persona…", systemImage: "person.badge.plus") { addingFor = id }
-                    } label: {
-                        Label(choice.profile?.category ?? (choice == .withoutPersona ? "No persona" : "Choose persona"),
-                              systemImage: "person.crop.circle")
-                            .lineLimit(1)
-                    }
-                    .menuStyle(.button)
-                    .glassAction()
-                    .disabled(running)
-                    .accessibilityLabel("Persona for \(device.name)")
-                }
-            }
-        }
-        .font(.callout)
-        .padding(12)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(selected ? Color.accentColor.opacity(0.45) : .primary.opacity(0.08))
-                .allowsHitTesting(false)
-        }
-    }
-
-    @ViewBuilder private func personaOptions(for phones: [Device]) -> some View {
-        Button("Use assigned personas") { apply(.assigned, to: phones) }
-        Button("No persona") { apply(.withoutPersona, to: phones) }
-        Divider()
-        ForEach(personas.filter { $0.isLive && $0.taskProfile != nil }, id: \.persistentModelID) { persona in
-            Button(persona.label) { apply(.specific(persona.persistentModelID), to: phones) }
-        }
-    }
-
-    private func apply(_ choice: PhonePersonaChoice, to phones: [Device]) {
-        for device in phones { group.choices[device.identifier] = choice }
-    }
-
-    private var objective: some View {
-        let targets = ready
-        let missing = targets.filter { resolution($0) == .needsChoice }
-        let canSend = !targets.isEmpty && missing.isEmpty && !tooLong && !goal.isEmpty
-        return VStack(alignment: .leading, spacing: 9) {
-            if tooLong {
-                Text("Use up to \(DevicePromptPlanner.maximumPromptLength) characters.").foregroundStyle(.orange)
-            } else if !missing.isEmpty {
-                Text("Choose a persona or select No persona for \(missing.map(\.name).joined(separator: ", ")).")
-                    .foregroundStyle(.secondary)
-            } else if selected.count != targets.count {
-                Text("Will skip \(selected.count - targets.count) unavailable phones.").foregroundStyle(.secondary)
-            } else if targets.isEmpty {
-                Text("Select phones above or click their screens.").foregroundStyle(.secondary)
-            } else if goal.isEmpty && targets.allSatisfy({ resolution($0).profile != nil }) {
-                Button("Use each persona’s interests", systemImage: "sparkles") {
-                    group.prompt = "Choose one item in the current app based on your persona’s interests. Open it and explain your choice."
-                    focused = true
-                }
-                .buttonStyle(.borderless)
-                .help("Draft a persona-led objective for review")
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                TextField("Give these phones an objective…", text: $group.prompt, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .lineLimit(2...5)
-                    .focused($focused)
-                    .onSubmit { if canSend { send() } }
-                    .accessibilityLabel("Group objective")
-                HStack {
-                    Text("\(targets.count) ready").font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(targets.isEmpty ? "Run" : targets.count == 1 ? "Run on 1 Phone" : "Run on \(targets.count) Phones",
-                           systemImage: "arrow.up", action: send)
-                        .glassAction(primary: true)
-                        .disabled(!canSend)
-                        .keyboardShortcut(.return, modifiers: .command)
-                }
-            }
-            .padding(14)
-            .modifier(GlassField(radius: 20))
-        }
-        .font(.callout)
-        .padding(.horizontal, 16)
-    }
-
-    private func send() {
-        let targets = ready
-        guard !running, !goal.isEmpty, !tooLong, !targets.isEmpty else { return }
-        var profiles = [String: PersonaProfile]()
-        for device in targets {
-            let choice = resolution(device)
-            guard choice != .needsChoice else { return }
-            profiles[device.identifier] = choice.profile
-        }
-        manager.runGroup(goal, on: selected, profiles: profiles)
-        if manager.groupRun?.requests.isEmpty == false { group.prompt = "" }
-    }
-
-    private func summary(_ progress: PhoneGroupRun.Progress, skipped: Int) -> String {
-        [(progress.running, "running"), (progress.completed, "completed"), (progress.stopped, "stopped"),
-         (progress.needsAttention, "need attention"), (skipped, "skipped")]
-            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
-    }
-}
-
-private struct DeviceScreenCard: View {
-    let device: Device
-    let width: CGFloat
-    let isSelected: Bool
-    let selectingPhones: Bool
-    let onToggle: () -> Void
-    let onPrompt: () -> Void
-    let onSettings: () -> Void
-
-    @Environment(DeviceManager.self) private var deviceManager
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if device.isLive {
-            let capture = deviceManager.screenCapture(for: device)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    if selectingPhones {
-                        Button(action: onToggle) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.title2)
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(isSelected ? "Deselect \(device.name)" : "Select \(device.name)")
-                    }
-                    Text(device.name)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    screenGlyph(capture)
-
-                    Menu {
-                        Button("Show Agent", action: onPrompt)
-                        Button("Device Settings…", action: onSettings)
-                        Divider()
-                        if device.isConnected {
-                            Button("Disconnect \(device.transport.displayName)") { deviceManager.disconnect(device) }
-                        } else {
-                            Button("Connect \(device.transport.displayName)") { deviceManager.connect(device) }
-                                .disabled(device.connectionState == .pairing)
-                        }
-                        if capture.isRunning {
-                            Button("Disconnect Screen") {
-                                Task { await deviceManager.stopScreen(for: device) }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .frame(width: 20, height: 20)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .focusEffectDisabled()
-                    .accessibilityLabel("Options for \(device.name)")
-                }
-
-                Button(action: selectingPhones ? onToggle : onPrompt) {
-                    screen(capture)
-                        .frame(width: width - 20, height: (width - 20) * 19.5 / 9)
-                        .background(Color.black.opacity(0.18))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14)
-                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Screen of \(device.name)")
-                .help(selectingPhones ? "Toggle selection for \(device.name)" : "Give \(device.name) instructions")
-
-                DeviceStatusRow(device: device, selectingPhones: selectingPhones, onPrompt: onPrompt)
-            }
-            .padding(10)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 20)
-                        .fill(.quaternary.opacity(0.35))
-                }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 20)
-                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2)
-            }
-        }
-    }
-
-    private func screen(_ capture: PhoneScreenCaptureService) -> some View {
-        let frame = capture.latestFrame.flatMap {
-            capture.isRunning && $0.sourceID == deviceManager.verifiedScreens[device.identifier] ? $0 : nil
-        }
-        let hasFrame = frame != nil
-        return Color.clear.overlay {
+        GeometryReader { geo in
+            let count = iphones.count + android.count
+            let spacing: CGFloat = 24
+            let available = max(1, geo.size.width - 2 * spacing)
+            let screenHeight = geo.size.height - 112 - PhoneCardLayout.fieldHeight - PhoneCardLayout.inset
+            let width = min(available, min(440, max(300, screenHeight * PhoneCardLayout.screenAspect + 2 * PhoneCardLayout.inset)))
+            let columns = min(max(1, count), max(1, Int((available + spacing) / (width + spacing))))
             ZStack {
-                screenSkeleton
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25)) { content in
-                        content.opacity(hasFrame ? 0 : 1)
-                    }
-
-                Color.clear.overlay {
-                    if let frame {
-                        Image(decorative: frame.cgImage, scale: 1)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .overlay {
-                                PhoneInputMarker(session: deviceManager.promptSession(for: device))
+                ScrollView {
+                    DeviceCardGrid(columns: columns, width: width, spacing: spacing) {
+                        ForEach(devices) { entry in
+                            let slot = previewSlot(for: entry.id)
+                            ZStack {
+                                Color.clear
+                                    .matchedGeometryEffect(id: entry.id, in: slots, properties: .position)
+                                card(entry)
+                                    .scaleEffect(!reduceMotion && drag.source == entry.id ? 1.018 : 1)
+                                    .shadow(color: .black.opacity(drag.source == entry.id ? 0.16 : 0), radius: 8, y: 4)
+                                    .matchedGeometryEffect(id: slot, in: slots, properties: .position, isSource: false)
                             }
-                            .accessibilityHidden(true)
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.25)) { content in
-                    content.opacity(hasFrame ? 1 : 0)
-                }
-
-                if !hasFrame && !capture.isStarting && !capture.isRunning {
-                    screenPlaceholder(capture)
-                }
-            }
-        }
-    }
-
-    private var screenSkeleton: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Capsule().frame(width: 34, height: 8)
-                Spacer()
-                Capsule().frame(width: 40, height: 8)
-            }
-            .padding(16)
-            Spacer()
-            RoundedRectangle(cornerRadius: 22)
-                .frame(height: 64)
-                .padding(10)
-        }
-        .foregroundStyle(Color.primary.opacity(0.06))
-        .background(Color.primary.opacity(0.025))
-        .accessibilityHidden(true)
-    }
-
-    private func screenPlaceholder(_ capture: PhoneScreenCaptureService) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "iphone.gen3")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(placeholderTitle(capture))
-                .font(.headline)
-            Text(placeholderMessage(capture))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .multilineTextAlignment(.center)
-        .padding(24)
-    }
-
-    private func screenGlyph(_ capture: PhoneScreenCaptureService) -> some View {
-        SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
-            let hasFrame = capture.isRunning && capture.latestFrame.map {
-                $0.sourceID == deviceManager.verifiedScreens[device.identifier]
-            } == true
-            let isFresh = hasFrame && capture.latestFrame.map { context.date.timeIntervalSince($0.capturedAt) < 5 } == true
-            let status = isFresh ? "Live screen" : hasFrame ? "Last screen" : capture.isStarting ? "Connecting screen…" : "Screen offline"
-            Group {
-                if capture.isStarting {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "iphone.gen3")
-                        .foregroundStyle(isFresh ? AnyShapeStyle(.green) : hasFrame ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                }
-            }
-            .frame(width: 20, height: 20)
-            .help(status)
-            .accessibilityLabel(status)
-        }
-    }
-
-    private func placeholderTitle(_ capture: PhoneScreenCaptureService) -> String {
-        if deviceManager.isScreenAutoConnectDisabled(for: device) { return "Screen disconnected" }
-        if capture.authorizationStatus != .authorized { return "Screen access needed" }
-        if capture.errorMessage != nil || deviceManager.screenConnectionErrors[device.identifier] != nil { return "Screen unavailable" }
-        return capture.sources.isEmpty ? "Connect via USB" : "Set up this screen"
-    }
-
-    private func placeholderMessage(_ capture: PhoneScreenCaptureService) -> String {
-        if deviceManager.isScreenAutoConnectDisabled(for: device) { return "Open screen settings to reconnect this iPhone’s live view." }
-        if capture.authorizationStatus != .authorized {
-            return "Open Device Settings and allow Camera access for this USB screen."
-        }
-        if let error = deviceManager.screenConnectionErrors[device.identifier] ?? capture.errorMessage { return error }
-        return "Connect this iPhone by USB, unlock it, and confirm Trust to see its screen."
-    }
-}
-
-enum DeviceInspectorSegment: String, CaseIterable {
-    case agent, settings
-    var title: String { rawValue.capitalized }
-    var symbol: String { self == .agent ? "sparkles" : "gearshape" }
-}
-
-private struct DevicePromptInspector: View {
-    let device: Device?
-    let devices: [Device]
-    @Binding var segment: DeviceInspectorSegment
-    @Binding var group: PhoneGroupDraft
-    @State private var singlePersonas: [String: Persona] = [:]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 14) {
-                if let device, device.isLive {
-                    DeviceInspectorHeader(device: device, groupCount: segment == .agent && group.isOpen ? group.selection.count : nil)
-                }
-                Picker("Inspector", selection: $segment) {
-                    ForEach(DeviceInspectorSegment.allCases, id: \.self) { option in
-                        Label(option.title, systemImage: option.symbol).tag(option)
-                    }
-                }
-                .labelsHidden()
-                .labelStyle(.titleAndIcon)
-                .pickerStyle(.segmented)
-                .controlSize(.large)
-            }
-            .padding(16)
-
-            if let device, device.isLive {
-                switch segment {
-                case .agent:
-                    if group.isOpen {
-                        PhoneGroupComposer(devices: devices, group: $group)
-                    } else {
-                        DevicePromptView(device: device, persona: $singlePersonas[device.identifier],
-                                         openSettings: { segment = .settings }, selectPhones: {
-                            if group.selection.isEmpty { group.selection.insert(device.identifier) }
-                            if group.choices[device.identifier] == nil, let persona = singlePersonas[device.identifier],
-                               persona.isLive, persona.taskProfile != nil {
-                                group.choices[device.identifier] = .specific(persona.persistentModelID)
+                            .zIndex(drag.source == entry.id ? 1 : 0)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bounds in
+                                drag.frames[entry.id] = bounds
                             }
-                            group.isOpen = true
-                        })
-                        .id(device.identifier)
+                            .onDisappear { drag.frames.removeValue(forKey: entry.id) }
+                            .transition(attachmentTransition)
+                        }
                     }
-                case .settings:
-                    DeviceSettingsView(device: device)
-                        .id(device.identifier)
+                    .environment(drag)
+                    .environment(\.commitCardMove, { id, target in _ = move(id, onto: target) })
+                    .frame(maxWidth: .infinity).padding(spacing)
+                    if count > 0, let discoveryError { Text(discoveryError).font(.caption).foregroundStyle(.secondary) }
                 }
-            } else {
-                ContentUnavailableView("No iPhone Selected", systemImage: "iphone",
-                    description: Text("Select a phone to view its agent and settings."))
+                if count == 0 {
+                    ContentUnavailableView("Connect a device", systemImage: "iphone", description: Text(
+                        discoveryError ?? "Connect an iPhone by USB and pair AssistiveTouch, or connect an Android phone with USB debugging enabled and authorize this Mac."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
+            .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.32),
+                       value: Set(devices.map(\.id)))
         }
         .background {
-            RadialGradient(colors: [Color.accentColor.opacity(0.12), .clear],
-                           center: .topLeading, startRadius: 0, endRadius: 310)
-                .allowsHitTesting(false)
+            LinearGradient(colors: [Color.teal.opacity(0.12), .clear, Color.indigo.opacity(0.10)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .ignoresSafeArea()
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: segment)
-        .frame(minHeight: 0, maxHeight: .infinity)
-        .inspectorColumnWidth(min: 320, ideal: 360, max: 460)
-    }
-}
-
-private struct DeviceInspectorHeader: View {
-    let device: Device
-    let groupCount: Int?
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: groupCount == nil ? "iphone" : "rectangle.stack")
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 40, height: 40)
-                .modifier(GlassField(radius: 14))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(groupCount == nil ? device.name : "Group objective")
-                    .font(.title3.bold())
-                    .lineLimit(1)
-                    .textSelection(.enabled)
-                HStack(spacing: 5) {
-                    if let groupCount {
-                        Text(groupCount == 1 ? "1 phone selected" : "\(groupCount) phones selected")
-                    } else {
-                        Circle().fill(device.connectionState.color).frame(width: 7, height: 7)
-                        Text("\(device.transport.displayName) · \(device.connectionState.displayName)")
-                    }
+        .task(id: refresh) { await manager.refreshDeviceScreens() }
+        .task(id: refresh) {
+            guard let adb else {
+                discoveryError = "Android requires Android SDK Platform Tools on this Mac. For iPhone setup, choose File → Connect iPhone."
+                return
+            }
+            while !Task.isCancelled {
+                do {
+                    android = try await AndroidADB.devices(adb).filter { $0.state != "offline" }
+                    discoveryError = nil
+                } catch {
+                    if Task.isCancelled { return }
+                    android = []
+                    discoveryError = "Android USB discovery unavailable"
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
-            Spacer(minLength: 0)
-            PlannerMenu()
-                .padding(.horizontal, 10)
-                .frame(minHeight: 30)
-                .modifier(GlassField(radius: 15))
         }
     }
 }
 
-private struct DeviceActivityGlyph: View {
+private struct AppleRemoteCard: View {
     let device: Device
-
-    @Environment(DeviceManager.self) private var deviceManager
-
+    let cardID: String
+    @Environment(DeviceManager.self) private var manager
     var body: some View {
-        Group {
-            if deviceManager.activity(for: device) != nil || device.connectionState == .pairing {
-                ProgressView()
-                    .controlSize(.mini)
-            } else {
-                Image(systemName: device.transport.symbolName)
-                    .foregroundStyle(device.isConnected ? AnyShapeStyle(device.connectionState.color) : AnyShapeStyle(.tertiary))
-            }
+        let screen = manager.screenCapture(for: device)
+        let route = manager.directRoute(for: device)
+        let frame = screen.latestFrame.flatMap {
+            screen.isRunning && $0.sourceID == manager.verifiedScreens[device.identifier] ? $0 : nil
         }
-        .frame(width: 20, height: 20)
+        let screenError = manager.screenConnectionErrors[device.identifier] ?? screen.errorMessage
+        RemoteCard(cardID: cardID, name: device.name, symbol: "iphone", frame: frame,
+                   status: screenError != nil ? "Screen unavailable" : status(screen, frame: frame),
+                   detail: screenError ?? manager.directInputErrors[device.identifier],
+                   inputSession: [screen.streamID, manager.directConnectionID(for: device)], enabled: route != nil, menu: {
+            Button(device.isConnected ? "Disconnect Bluetooth" : "Connect Bluetooth") {
+                if device.isConnected { manager.disconnect(device) } else { manager.connect(device) }
+            }
+            Button("Refresh Screen") { Task { await manager.refreshDeviceScreens() } }
+        }) { action, displayed in
+            // The menu may have been open for several seconds. Resolve the
+            // current frame on the same verified route when Paste is chosen.
+            guard let route else { return false }
+            return manager.drive(action == .home ? PhoneNavigation.homeSwipe : action,
+                                 on: device, route: route, displayed: PhonePaste.isPaste(action) ? nil : displayed)
+        }
+    }
+
+    private func status(_ screen: PhoneScreenCaptureService, frame: PhoneScreenPreview?) -> String {
+        guard frame != nil else { return screen.isStarting ? "Connecting screen…" : "Waiting for USB screen" }
+        guard device.isConnected else { return "Live screen · Bluetooth disconnected" }
+        return manager.directInputStatus[device.identifier] ?? "Live · USB and Bluetooth"
     }
 }
 
-private struct PhoneInputMarker: View {
-    let session: DevicePromptSession
-
+private struct AndroidRemoteCard: View {
+    let device: AndroidUSBDevice
+    let adb: URL
+    let cardID: String
+    @State private var screen = AndroidScreen()
+    @State private var refresh = 0
     var body: some View {
-        let activeInput = session.activeInput ?? (session.activeEntry?.steps.last?.observedEffect == nil ? session.activeEntry?.steps.last?.input : nil)
-        if let input = activeInput, let point = target(input) {
-            GeometryReader { geometry in
-                Circle()
-                    .fill(Color.accentColor.opacity(0.4))
-                    .stroke(.white, lineWidth: 2)
-                    .frame(width: 18, height: 18)
-                    .shadow(radius: 2)
-                    .position(x: geometry.size.width * point.x, y: geometry.size.height * point.y)
+        let session = screen.generation
+        RemoteCard(cardID: cardID, name: device.name, symbol: "smartphone", frame: screen.frame,
+                   status: device.state == "unauthorized" ? "Authorization needed" :
+                    device.state == "device" ? screen.status : device.state.capitalized,
+                   detail: device.state == "unauthorized" ? "Unlock this phone and approve USB debugging for this Mac." : screen.inputError,
+                   inputSession: [session], enabled: device.state == "device" && screen.canSend, menu: {
+            Button("Refresh Screen") { refresh += 1 }.disabled(device.state != "device")
+        }) { action, frame in
+            guard let transport = device.transport, session == screen.generation,
+                  let displayed = PhonePaste.isPaste(action) ? screen.frame : frame else { return false }
+            return screen.send(action, executable: adb, transport: transport, displayed: displayed)
+        }.task(id: refresh) {
+            if device.state == "device", let transport = device.transport {
+                await screen.observe(adb, transport: transport)
             }
-            .allowsHitTesting(false)
-        }
-    }
-
-    private func target(_ action: PhonePromptAction) -> CGPoint? {
-        switch action {
-        case .tap(let x, let y), .doubleTap(let x, let y), .longPress(let x, let y, _),
-             .drag(let x, let y, _, _), .timedDrag(let x, let y, _, _, _, _, _):
-            CGPoint(x: x, y: y)
-        default: nil
         }
     }
 }
 
-private struct DeviceStatusRow: View {
-    let device: Device
-    let selectingPhones: Bool
-    let onPrompt: () -> Void
+private struct RemoteCard<Actions: View>: View {
+    let cardID: String
+    let name: String
+    let symbol: String
+    let frame: PhoneScreenPreview?
+    let status: String
+    let detail: String?
+    var inputSession: [UUID?] = []
+    let enabled: Bool
+    @ViewBuilder let menu: () -> Actions
+    let dispatch: (PhonePromptAction, PhoneScreenPreview) -> Bool
+    private struct Toast: Identifiable {
+        let id = UUID()
+        let message: String
+    }
+    @State private var toast: Toast?
+    @State private var previewFocused = false
 
-    @Environment(DeviceManager.self) private var deviceManager
+    private func send(_ action: PhonePromptAction, _ frame: PhoneScreenPreview) {
+        _ = dispatch(action, frame)
+    }
 
-    private func status(_ session: DevicePromptSession) -> String {
-        if let active = session.activeEntry {
-            if let scriptProgress = active.scriptProgress { return scriptProgress }
-            return active.workflow != nil ? active.message : "Working…"
+    private func forwardText(_ text: String) -> Bool {
+        guard enabled, let frame else { return false }
+        do {
+            let literal = try PhonePaste.validated(text)
+            guard dispatch(.typeText(literal), frame) else { return false }
+            toast = nil
+            return true
+        } catch {
+            toast = Toast(message: error.localizedDescription)
+            return false
         }
-        if let activity = deviceManager.activity(for: device) { return activity.title }
-        if selectingPhones, let reason = session.groupUnavailableReason { return reason }
-        if let entry = session.entries.last, entry.status != .queued {
-            if entry.isAgentRequest || entry.status == .completed, !entry.message.isEmpty { return entry.message }
-            return "\(entry.status.displayName) · \(entry.message)"
+    }
+
+    private func pasteFromMac() {
+        guard enabled, let frame else {
+            toast = Toast(message: "Wait for the phone to be ready, then paste again.")
+            return
         }
-        if selectingPhones { return "Ready" }
-        if deviceManager.runnerActive(for: device.descriptor) { return "USB runner connected" }
-        return "\(device.transport.displayName) · \(device.connectionState.displayName)"
+        do {
+            let action = try PhonePaste.fromMac()
+            toast = nil
+            send(action, frame)
+        } catch {
+            toast = Toast(message: error.localizedDescription)
+        }
+    }
+
+    @ViewBuilder private var pasteActions: some View {
+        Button("Paste from Mac", action: pasteFromMac)
+        Button("Paste from Device") {
+            guard enabled, let frame else { return }
+            toast = nil
+            send(.press(.paste), frame)
+        }
     }
 
     var body: some View {
-        let session = deviceManager.promptSession(for: device)
-        let text = status(session)
-        HStack(spacing: 6) {
-            Button(action: onPrompt) {
-                HStack(spacing: 6) {
-                    DeviceActivityGlyph(device: device)
-                    Text(text)
-                        .font(.caption)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right").font(.caption2)
+        let screenShape = RoundedRectangle(cornerRadius: PhoneCardLayout.screenRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: PhoneCardLayout.inset) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(previewFocused ? Color.accentColor : Color.primary)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.headline).lineLimit(1)
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
                 }
                 .contentShape(Rectangle())
+                .modifier(CardDragHandle(id: cardID))
+                .help("Drag to reorder \(name)")
+                Button {
+                    if let frame { send(.home, frame) }
+                } label: {
+                    Image(systemName: "house").frame(width: 22, height: 20)
+                }
+                .glassAction()
+                .disabled(!enabled || frame == nil)
+                .accessibilityLabel("Home on \(name)")
+                .help("Go Home on \(name)")
+                Menu {
+                    pasteActions.disabled(!enabled || frame == nil)
+                    Divider()
+                    if let detail {
+                        Button("Show status details") { toast = Toast(message: detail) }
+                        Divider()
+                    }
+                    menu()
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 24, height: 26)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Options for \(name)")
+                .help("Options for \(name)")
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            ZStack {
+                Color.black
+                if let frame {
+                    Image(decorative: frame.cgImage, scale: 1).resizable().scaledToFit()
+                        .overlay {
+                            PhonePreviewInput(preview: frame, enabled: enabled, pasteFromMac: pasteFromMac,
+                                              focusChanged: { focused in
+                                // AppKit can resign focus while SwiftUI replaces a disconnected screen.
+                                DispatchQueue.main.async { previewFocused = focused }
+                            }, send: send)
+                        }
+                }
+            }
+            .clipShape(screenShape)
+            .contentShape(screenShape)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(name) screen")
+            .accessibilityAddTraits(.isImage)
+            .accessibilityScrollAction { edge in
+                guard enabled, let frame else { return }
+                // macOS maps AXScrollLeftByPage to .trailing and AXScrollRightByPage
+                // to .leading. Move the finger opposite the requested scroll direction.
+                let direction: PhoneSwipeDirection = switch edge {
+                case .bottom: .up
+                case .top: .down
+                case .leading: .left
+                case .trailing: .right
+                }
+                send(.swipe(direction), frame)
+            }
+            .accessibilityActions {
+                if enabled, let frame {
+                    pasteActions
+                    ForEach(PhoneSwipeDirection.allCases, id: \.rawValue) { direction in
+                        Button("Swipe \(direction.rawValue)") { send(.swipe(direction), frame) }
+                    }
+                }
+            }
+            .id(inputSession)
+            .aspectRatio(PhoneCardLayout.screenAspect, contentMode: .fit)
+            .overlay(alignment: .bottom) {
+                if let toast {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                        Text(toast.message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button { self.toast = nil } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss status details")
+                    }
+                    .padding(12)
+                    .modifier(GlassField(radius: 12))
+                    .padding(8)
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: toast?.id)
+            .onChange(of: detail, initial: true) { _, message in
+                toast = message.map { Toast(message: $0) }
+            }
+            .task(id: toast?.id) {
+                guard toast != nil else { return }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                toast = nil
+            }
+            ForwardTextBar(name: name, enabled: enabled && frame != nil, forward: forwardText)
+                .id(inputSession)
+        }
+        .padding(PhoneCardLayout.inset)
+        .background {
+            Color.clear
+                .modifier(GlassField(radius: PhoneCardLayout.outerRadius))
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
+    }
+}
+
+private struct ForwardTextBar: View {
+    let name: String
+    let enabled: Bool
+    let forward: (String) -> Bool
+    @State private var draft = ""
+    @State private var focused = false
+
+    private func submit(_ text: String) -> Bool {
+        guard enabled, forward(text) else { return false }
+        draft = ""
+        return true
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneCardLayout.screenRadius, style: .continuous)
+        let remaining = DevicePromptPlanner.maximumTextLength - draft.count
+        let ready = enabled && !draft.isEmpty
+        HStack(spacing: 8) {
+            Image(systemName: "doc.on.clipboard")
+                .foregroundStyle(focused ? Color.accentColor : Color.secondary)
+                .accessibilityHidden(true)
+            PhoneTextInput(name: name, enabled: enabled, draft: $draft, focused: $focused, forward: submit)
+                .frame(maxWidth: .infinity)
+            if remaining <= 50 {
+                Text("\(remaining)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityLabel("\(remaining) characters left")
+            }
+            Button { _ = submit(draft) } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ready ? Color.white : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(ready ? Color.accentColor : Color.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help(text)
-            .accessibilityLabel("Agent for \(device.name). \(text)")
-            if session.isRunning {
-                Button { session.cancel() } label: {
-                    Image(systemName: "stop.circle.fill").font(.title3).foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Stop \(device.name)")
-                .help("Stop only \(device.name)")
-            }
+            .disabled(!ready)
+            .accessibilityLabel("Forward to \(name)")
+            .help("Forward text to \(name) (Return)")
         }
-        .frame(minHeight: 30)
+        .padding(.leading, 13)
+        .padding(.trailing, 5)
+        .frame(height: PhoneCardLayout.fieldHeight)
+        .background(.background.opacity(0.5), in: shape)
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var commitCardMove: (String, String) -> Void = { _, _ in }
+}
+
+private struct CardDragHandle: ViewModifier {
+    let id: String
+    @Environment(GalleryDrag.self) private var drag
+    @Environment(\.commitCardMove) private var commit
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var dragging = false
+
+    func body(content: Content) -> some View {
+        content.gesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { event in
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.23)) {
+                    drag.update(source: id, at: event.location)
+                }
+            }
+            .onEnded { event in
+                drag.update(source: id, at: event.location)
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.23)) {
+                    if let target = drag.target { commit(id, target) }
+                    drag.reset()
+                }
+            })
+            .onChange(of: dragging) { _, active in
+                if !active && drag.source == id { drag.reset() }
+            }
     }
 }

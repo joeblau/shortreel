@@ -300,10 +300,20 @@ import ImageIO
         try T.expect(direct.decision == .action(.home, reason: "Home"), "Runner Home capability ignored")
         let schema = try JSONSerialization.jsonObject(with: PhoneInteractionDecision.schema()) as! [String: Any]
         let required = schema["required"] as! [String]
-        try T.expect(Set(required) == ["actions", "kind", "message", "seconds", "thought"],
-            "Interactive schema should use the lean direct action contract")
+        try T.expect(Set(required) == ["actions", "kind", "message", "seconds", "socialAction", "surface", "thought", "video"],
+            "Direct replies must identify the current iPhone surface")
         try T.expect(!required.contains("previousEffect") && !required.contains("screen"),
             "Interactive schema must not require verbose per-turn verification metadata")
+        for (surface, state) in [("settings", PhoneScreenObservation.State.foregroundApp),
+                                 ("home", .home), ("assistiveTouch", .assistiveTouch),
+                                 ("appSwitcher", .appSwitcher), ("spotlight", .spotlight), ("dialog", .dialog)] {
+            let data = try JSONSerialization.data(withJSONObject: ["kind": "done", "surface": surface])
+            let answer = try PhoneInteractionDecision.decode(data, goal: "Go Home", frame: frame)
+            try T.expect(answer.observation.state == state && answer.observation.appCardsVisible == (state == .appSwitcher)
+                         && answer.foregroundAppName == (surface == "settings" ? "Settings" : nil), "Wrong iOS surface")
+        }
+        let bogus = try JSONSerialization.data(withJSONObject: ["kind": "done", "surface": "desktop"])
+        try await T.rejects { _ = try PhoneInteractionDecision.decode(bogus, goal: "Go Home", frame: frame) }
 
         // Verify direct multi-action batch decoding and validation.
         let batchData = try JSONSerialization.data(withJSONObject: [

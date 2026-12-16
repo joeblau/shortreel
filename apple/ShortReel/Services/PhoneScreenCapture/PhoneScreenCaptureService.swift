@@ -19,6 +19,7 @@ final class PhoneScreenCaptureService {
     @ObservationIgnored private let engine = PhoneScreenCaptureEngine()
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored var onInterruption: (@MainActor (String) -> Void)?
     var streamID: UUID { generation }
     @ObservationIgnored private let modelFrames = PhoneModelFrameScheduler()
     @ObservationIgnored private var watchedFrame: UUID?
@@ -69,13 +70,21 @@ final class PhoneScreenCaptureService {
         isCurrent(frame, action, allowingMotion: allowedDuringMotion == action)
     }
 
+    /// Called on the main actor just before a verified automatic advance.
+    /// OCR may have taken several video frames. Compare the player on the
+    /// newest preview instead of starting a new motion history after OCR.
+    func playerIsCurrent(_ frame: PhoneScreenFrame) -> Bool {
+        guard isRunning, selectedSourceID == frame.sourceID, let latestFrame else { return false }
+        return latestFrame.continuesPlayer(frame)
+    }
+
     private func isCurrent(_ frame: PhoneScreenFrame, _ action: PhonePromptAction, allowingMotion: Bool) -> Bool {
         guard watchedFrame == frame.id, let latestFrame, latestFrame.sourceID == frame.sourceID,
               latestFrame.capturedAt >= frame.capturedAt,
               (-0.1...1.5).contains(Date().timeIntervalSince(latestFrame.capturedAt)) else { return false }
         if requiresMotionCheck {
             guard allowingMotion, motion?.allows(frame: frame, action: action,
-                                                latestAt: latestFrame.capturedAt) == true else { return false }
+                  latestAt: latestFrame.capturedAt, advancingVideo: action == .swipe(.up)) == true else { return false }
         }
         return PhoneScreenComparison.targetMatches(frame.cgImage, latestFrame.cgImage, action)
     }
@@ -187,6 +196,13 @@ final class PhoneScreenCaptureService {
         await engine.stop()
     }
 
+    /// Direct input needs the next live sample, without waiting for an animation to settle or encoding a JPEG.
+    func preview(after barrier: Date) async throws -> PhoneScreenPreview {
+        try Task.checkCancellation()
+        guard isRunning, let selectedSourceID else { throw PhoneScreenCaptureError.notRunning }
+        return try await waitForFrame(sourceID: selectedSourceID, after: barrier)
+    }
+
     func capture(after: Date? = nil, settlingFrom before: PhoneScreenFrame? = nil) async throws -> PhoneScreenFrame {
         try Task.checkCancellation()
         guard isRunning, let selectedSourceID else { throw PhoneScreenCaptureError.notRunning }
@@ -275,12 +291,14 @@ final class PhoneScreenCaptureService {
             }
         case .failed(let message, let eventGeneration):
             guard eventGeneration == generation else { return }
+            let interruptedSource = isRunning ? selectedSourceID : nil
             generation = UUID()
             isRunning = false
             endObservation()
             latestFrame = nil
             errorMessage = message
             finishWaiters(throwing: PhoneScreenCaptureError.runtime(message))
+            if let interruptedSource { onInterruption?(interruptedSource) }
         }
     }
 
@@ -439,7 +457,7 @@ private final class PhoneScreenCaptureEngine: NSObject, AVCaptureVideoDataOutput
                 guard let self else { return }
                 self.queue.async { [self] in
                     guard generation == observedGeneration else { return }
-                    eventHandler?(.failed("The phone screen stream was interrupted. Reconnect the screen and try again.", observedGeneration))
+                    eventHandler?(.failed("macOS interrupted the USB preview.", observedGeneration))
                     stopOnQueue()
                 }
             })

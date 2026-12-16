@@ -50,6 +50,7 @@ import CoreText
         var captureDelay = 0
         var veto = false
         var model: ((PhoneAppSnapshot, [PhoneVisionStep]) async throws -> PhoneInteractionDecision)?
+        var inspect: ((PhoneScreenFrame) async throws -> PhoneScreenObservation)?
         var dispatched: ((PhonePromptAction) -> Void)?
         var frameSource: String?
         var baseline = false
@@ -74,7 +75,7 @@ import CoreText
                 targetIsCurrent: { _, _ in !self.veto })
             let runner = PhoneVisualRunner(capture: { try await self.frame($0) },
                 decide: { _,_,_ in throw T.Failure.injected }, perform: { _ in throw T.Failure.injected },
-                blockedReason: { nil }, maximumSteps: 10, control: baseline ? nil : control,
+                blockedReason: { nil }, maximumSteps: 10, inspect: inspect, control: baseline ? nil : control,
                 interactiveInput: .init(perform: { action in
                     self.inputs.append(action)
                     self.dispatched?(action)
@@ -107,6 +108,9 @@ import CoreText
         try await launch()
         try await conversationalLaunch()
         try await recovery()
+        try await systemOperations()
+        try await dockDetection()
+        try await videoNavigation()
         try await freshness()
         try await motionPreflight()
         try await concurrency()
@@ -124,7 +128,15 @@ import CoreText
             ("Hey, can you please go ahead and open up, um, Tik Tok for me?", .app("TikTok")),
             ("Okay, I’d like you to launch the Google Maps app.", .app("Google Maps")),
             ("Could you just open up the Assistive Touch menu?", .menu),
+            ("Open top level menu", .menu),
+            ("Take us home", .home),
+            ("Show the next video", .nextVideo),
             ("Please go back to the Home Screen.", .home),
+            ("Press the Home button", .home),
+            ("Swipe up from the bottom to go home", .home),
+            ("Swipe up from the bottom and hold.", .switcher),
+            ("Show recent apps", .switcher),
+            ("Swipe down for Spotlight", .spotlight),
             ("Um, would you go back please?", .back),
             ("I need you to open Spotlight.", .spotlight),
             ("Hey, open up the App Switcher!", .switcher)
@@ -137,7 +149,10 @@ import CoreText
                           "Open TikTok or YouTube", "Open TikTok and YouTube", "Open TikTok and then",
                           "Open TikTok if it’s already installed", "Open TikTok and actually use Safari instead",
                           "Can you open up uh", "Open up", "I want you to open the document", "Can you open my profile?",
-                          "Read the sentence ‘open TikTok’", "Hey, go ahead and do not open TikTok"] {
+                          "Read the sentence ‘open TikTok’", "Hey, go ahead and do not open TikTok",
+                          "Open Control Center", "Open Notification Center", "Open App Library",
+                          "Open Customize Top Level Menu", "Open AssistiveTouch settings", "Next video if it's over",
+                          "Swipe up from the bottom and hold if the video ends"] {
             try T.expect(PhoneNavigation.Intent(ambiguous) == nil, "Unsafe or ambiguous shortcut for \(ambiguous)")
         }
 
@@ -151,12 +166,23 @@ import CoreText
         let persona = PersonaProfile(category: "Gardener", description: "Interested in container gardens")
         let mixed = Rig("SR2", [about, grid(), feed])
         mixed.model = { snapshot, history in
-            try T.expect(snapshot.persona == persona && history.count == 2 && history.last?.observedEffect != nil,
-                         "The follow-up lost persona or arrived before launch verification")
-            return Rig.result(snapshot, .finished("Fixture complete"))
+            try T.expect(snapshot.persona == persona && history.count >= 2 && history[1].observedEffect != nil,
+                         "The follow-up lost its persona or arrived before launch verification")
+            if history.count == 2 {
+                try T.expect(snapshot.viewingContext?.contains("in-app search") == true, "No persona search after launch")
+                return Rig.result(snapshot, .action(.tap(0.93,0.09), reason: "Open Search"))
+            }
+            if history.count == 3 {
+                var query = Rig.result(snapshot, .action(.typeText("container gardens"), reason: "Search"), .succeeded)
+                query.contentSurface = .appSearch
+                return query
+            }
+            var results = Rig.result(snapshot, .finished("Six matching results are visible."), .succeeded)
+            results.contentSurface = .searchResults
+            return results
         }
         _ = try await mixed.run(task, persona: persona)
-        try T.expect(mixed.inputs.count == 2 && mixed.prompts == [task], "Lost original spoken objective")
+        try T.expect(mixed.inputs.count == 4 && mixed.prompts == [task, task, task], "Lost original spoken objective")
     }
 
     static func launch() async throws {
@@ -199,7 +225,8 @@ import CoreText
                 : Rig.result(snapshot, .finished("Previous page is visible"), .succeeded, app:"Settings")
         }
         _ = try await back.run("Go back")
-        try T.expect(back.inputs == [.tap(0.06,0.12)], "Back action replayed")
+        guard back.inputs.count == 1, case .timedDrag(let x1, _, let x2, _, _, _, _) = back.inputs.first,
+              x1 < 0.03, x2 > 0.65 else { throw T.Failure.assertion("Expected one Back gesture from About") }
         let query = Rig("SR1", [grid("Photos"), [label("Siri Suggestions"), label("Show More"), label("Search", 0.5, 0.68), label("space"), label("123")], [], []])
         query.model = { snapshot, history in
             switch history.count {
@@ -232,7 +259,8 @@ import CoreText
         let dock = Rig("SR1", [[label("Search", 0.5, 0.82)], []])
         dock.fast = true
         dock.model = { snapshot, history in
-            .init(frameID: snapshot.frame.id, observation: .init(state: .home, appCardsVisible: false, evidence: "Dock"),
+            .init(frameID: snapshot.frame.id, observation: .init(state: history.isEmpty ? .home : .foregroundApp,
+                  appCardsVisible: false, evidence: history.isEmpty ? "Dock" : "Instagram feed"),
                   decision: history.isEmpty ? .action(.tap(0.72, 0.92), reason: "Instagram") : .finished("Instagram is open."),
                   isDirect: true)
         }
@@ -270,6 +298,165 @@ import CoreText
         }
         _ = try await retry.run("Read the title")
         try T.expect(retry.inputs == [.tap(0.5,0.81),.tap(0.2,0.2)] && retry.metrics.recoveryCount == 1, "Replayed a nearby failed tap")
+    }
+
+    static func systemOperations() async throws {
+        let settings = [label("Settings", 0.17, 0.17), label("Wi‑Fi", 0.2, 0.47),
+                        label("Bluetooth", 0.2, 0.53), label("Battery", 0.2, 0.69)]
+        let general = [label("General", 0.5, 0.09), label("About", 0.2, 0.21), label("Software Update", 0.2, 0.32)]
+        let direct = Rig("SR2", [settings, grid()])
+        direct.fast = true
+        _ = try await direct.run("go home")
+        try T.expect(direct.inputs == [.press(.assistiveTouch)] && direct.prompts.isEmpty, "Large Settings title missed")
+
+        // Missing OCR throughout. The direct model proposes the same incorrect tap
+        // on each turn. Surface observations must still drive a single Home request.
+        let visual = Rig("SR2", [[]])
+        visual.fast = true
+        visual.unchangedAfterButton = true
+        visual.model = { snapshot, history in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "kind": "act", "actions": [["kind": "tap", "x": 0.5, "y": 0.81]],
+                "surface": history.count == 2 ? "home" : "settings"
+            ] as [String: Any])
+            return try PhoneInteractionDecision.decode(data, goal: "Go Home", frame: snapshot.frame)
+        }
+        _ = try await visual.run("Go Home")
+        guard visual.inputs.count == 2, visual.inputs.first == .press(.assistiveTouch),
+              case .timedDrag(_, 1, _, _, _, _, 0) = visual.inputs.last else {
+            throw T.Failure.assertion("An OCR miss dropped the Home operation")
+        }
+        let sparse = Rig("SR1", [settings, [label("Search", 0.5, 0.82)]])
+        sparse.fast = true
+        sparse.model = { snapshot, _ in
+            .init(frameID: snapshot.frame.id, observation: .init(state: .home, appCardsVisible: false, evidence: "Dock"),
+                  decision: .action(.press(.assistiveTouch), reason: "Unnecessary toggle"), isDirect: true)
+        }
+        _ = try await sparse.run("close settings")
+        try T.expect(sparse.inputs == [.press(.assistiveTouch)] && sparse.prompts.count == 1, "Sparse Home retriggered a press")
+        let editor = [label("Customize Top Level Menu", 0.5, 0.08)] + menu
+        let realMenu = Rig("SR2", [editor, menu, grid()])
+        realMenu.fast = true
+        _ = try await realMenu.run("Go Home")
+        try T.expect(realMenu.inputs == [.press(.assistiveTouch), .tap(0.51,0.64)] && realMenu.prompts.isEmpty,
+                     "Edited the menu instead of opening it")
+        let top = Rig("SR2", [settings, menu])
+        _ = try await top.run("open top level menu")
+        try T.expect(top.inputs == [.press(.assistiveTouch)], "Menu request navigated Settings")
+        let back = Rig("SR1", [about + [label("Back", 0.11, 0.087)], general])
+        _ = try await back.run("Go back")
+        try T.expect(back.inputs.count == 1 && back.prompts.isEmpty, "Back was not locally verified")
+        guard case .tap(let x, _) = back.inputs[0], x < 0.2 else { throw T.Failure.injected }
+        let noBack = Rig("SR1", [settings])
+        try await T.rejects { _ = try await noBack.run("go back") }
+        try T.expect(noBack.inputs.isEmpty, "Back gestured from top level")
+        let wrong = Rig("SR1", [about, settings])
+        try await T.rejects { _ = try await wrong.run("go back") }
+        try T.expect(wrong.inputs.count == 1, "Stepped back twice")
+        let spotlight = [label("Search", 0.5, 0.6), label("Siri Suggestions"), label("Show More")]
+        for start in [settings, grid(), spotlight] {
+            let search = Rig("SR1", [start, spotlight])
+            search.fast = true
+            _ = try await search.run("Open Spotlight")
+            try T.expect(search.inputs == (start == spotlight ? [] : [.press(.search)]) && search.prompts.isEmpty,
+                         "Spotlight used a detour through Home or toggled off")
+        }
+        let switcher = Rig("SR1", [settings, []])
+        switcher.fast = true
+        switcher.model = { snapshot, _ in
+            .init(frameID: snapshot.frame.id, observation: .init(state: .appSwitcher, appCardsVisible: true, evidence: "Cards"),
+                  decision: .finished("Cards"), isDirect: true)
+        }
+        _ = try await switcher.run("show recent apps")
+        try T.expect(switcher.inputs == [.press(.appSwitcher)], "Switcher input replayed")
+        for surface in ["unknown", "dialog", "homeEditing"] {
+            let blocked = Rig("SR1", [[]])
+            blocked.fast = true
+            blocked.model = { snapshot, _ in
+                let data = try JSONSerialization.data(withJSONObject: ["kind": "done", "surface": surface])
+                return try PhoneInteractionDecision.decode(data, goal: "Go Home", frame: snapshot.frame)
+            }
+            try await T.rejects { _ = try await blocked.run("Go Home") }
+            try T.expect(blocked.inputs.isEmpty, "Sent Home on an unsafe surface")
+        }
+    }
+
+    static func dockDetection() async throws {
+        let source = "fixture"
+        let route = PhoneControlRoute(deviceID: "phone", physicalID: "USB", sourceID: source, stream: UUID(), connection: UUID())
+        let controller = PhoneNavigation(intent: PhoneNavigation.Intent("Go home")!, route: route)
+        let context = CGContext(data: nil, width: 320, height: 640, bitsPerComponent: 8, bytesPerRow: 1280,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(gray: 0.3, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 320, height: 640))
+        for hasDock in [false, true] {
+            if hasDock {
+                context.setFillColor(CGColor(gray: 1, alpha: 1))
+                for x in [65, 135, 205] { context.fill(CGRect(x: x, y: 24, width: 50, height: 50)) }
+            }
+            let frame = PhoneScreenFrame(id: UUID(), capturedAt: .now, pixelWidth: 320, pixelHeight: 640,
+                                         jpegData: Data(), cgImage: context.makeImage()!, sourceID: source)
+            let snapshot = PhoneAppSnapshot(frame: frame, text: [label("Search",0.5,0.815)])
+            let result = try await controller.propose(snapshot, pending: nil)
+            try T.expect(hasDock ? result?.observation.state == .home : result == nil,
+                         "Sparse Home must have icon evidence in addition to Search")
+        }
+    }
+
+    static func videoNavigation() async throws {
+        func feed(_ creator: String, _ caption: String) -> [Text] {
+            [label("Following",0.35,0.08), label("For You",0.63,0.08), label("Home",0.1,0.92),
+             label("Friends",0.28,0.92), label("Inbox",0.7,0.92), label("Profile",0.9,0.92),
+             label(creator,0.16,0.75), label(caption,0.16,0.81)]
+        }
+        let first = feed("@gardener", "Planting a tomato")
+        let second = feed("@chef", "Making a sandwich")
+        let local = Rig("SR1", [first, second])
+        local.fast = true
+        _ = try await local.run("Next video")
+        try T.expect(local.inputs == [.swipe(.up)] && local.prompts.isEmpty, "Next video should advance once")
+        let same = Rig("SR2", [first])
+        same.fast = true
+        try await T.rejects { _ = try await same.run("Next video") }
+        try T.expect(same.inputs == [.swipe(.up)], "Motion alone advanced or repeated the swipe")
+        let previous = Rig("SR1", [second, first])
+        _ = try await previous.run("Previous video")
+        try T.expect(previous.inputs == [.swipe(.down)], "Previous video reversed the finger direction")
+        let indexed: [(PhoneInteractionIndex, [Text])] = [
+            (.tikTok, [label("Search",0.85,0.08), label("Search · tutorial",0.25,0.89), label("Add comment…",0.25,0.94)]),
+            (.instagram, [label("Reels",0.25,0.08), label("Original audio",0.2,0.9), label("Share",0.9,0.66)]),
+            (.youtube, [label("Shorts",0.2,0.08), label("Dislike",0.9,0.55), label("Share",0.9,0.69)])
+        ]
+        for (player, controls) in indexed {
+            let one = controls + [label("@tutorials",0.16,0.74),label("Drawing a circle",0.16,0.8)]
+            let two = controls + [label("@tutorials",0.16,0.74),label("Painting a landscape",0.16,0.8)]
+            let routine = Rig(player.appName, [one, two])
+            routine.fast = true
+            _ = try await routine.run("Next video")
+            try T.expect(routine.inputs == [player.next] && routine.prompts.isEmpty, "Did not use \(player.appName) controls")
+            let overlay = Rig(player.appName, [one + [label("Comments")]])
+            overlay.inspect = { _ in .init(state: .dialog, appCardsVisible: false, evidence: "Comments sheet") }
+            try await T.rejects { _ = try await overlay.run("Next video") }
+            try T.expect(overlay.inputs.isEmpty, "Swiped an open comments sheet")
+        }
+        for (request, app) in [("Open YouTube Shorts", "YouTube"), ("Open Instagram Reels", "Instagram")] {
+            let intent = PhoneNavigation.Intent(request)
+            try T.expect(intent?.destination == .app(app) && intent?.resumeTask == true,
+                         "Attempted to launch a player tab as an app")
+        }
+        let other = Rig("SR2", [about])
+        try await T.rejects { _ = try await other.run("Next video") }
+        try T.expect(other.inputs.isEmpty, "Scrolled Settings to advance a video")
+        let visual = Rig("SR2", [[]])
+        visual.fast = true
+        visual.inspect = { [weak visual] _ in
+            let before = visual?.inputs.isEmpty == true
+            return .init(state: .foregroundApp, appCardsVisible: false, evidence: "Full-screen Reel",
+                         video: .init(creator: before ? "creator1" : "creator2", caption: before ? "one" : "two",
+                                      progress: nil, durationSeconds: nil, playing: true))
+        }
+        _ = try await visual.run("Next reel")
+        try T.expect(visual.inputs == [.swipe(.up)] && visual.prompts.isEmpty, "Did not verify the new Reel")
     }
 
     static func motionPreflight() async throws {

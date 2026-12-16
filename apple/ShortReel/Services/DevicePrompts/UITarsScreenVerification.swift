@@ -156,6 +156,7 @@ extension UITarsPhonePlanner {
         switch decision {
         case .action(let action, _): proposal = action.modelInputDescription + " (coordinates normalized 0...1, origin at top left)"
         case .wait(let seconds, _): proposal = "wait \(seconds) seconds"
+        case .view: return .init(verdict: .stop, evidence: "Timed viewing requires the interactive Agent.")
         case .finished(let result): proposal = "Claim task completed: \(result)"
         case .needsInput: return .init(verdict: .stop, evidence: "The planner needs clarification.")
         }

@@ -5,7 +5,6 @@ import SwiftUI
 struct ShortReelApp: App {
     @NSApplicationDelegateAdaptor(ShortReelAppDelegate.self) private var appDelegate
     private let container: ModelContainer
-    @State private var agent: WarmUpAgent
     @State private var deviceManager: DeviceManager
 
     init() {
@@ -15,61 +14,36 @@ struct ShortReelApp: App {
         } catch {
             fatalError("Failed to create ModelContainer: \(error)")
         }
-        let cleanupKey = "didRemoveSamplePersonasV1"
-        if !UserDefaults.standard.bool(forKey: cleanupKey) {
-            do {
-                try LegacySamplePersonaCleanup.remove(in: container.mainContext)
-                UserDefaults.standard.set(true, forKey: cleanupKey)
-            } catch {
-                fatalError("Failed to remove sample personas: \(error)")
-            }
-        }
         self.container = container
-        _agent = State(initialValue: WarmUpAgent(container: container))
         _deviceManager = State(initialValue: DeviceManager(container: container))
     }
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environment(agent)
                 .environment(deviceManager)
                 .onAppear {
                     appDelegate.shutdown = {
-                        agent.stop()
                         await deviceManager.shutdown()
                     }
                     deviceManager.start()
-                    agent.start()
                 }
         }
+        .windowToolbarStyle(.unified(showsTitle: true))
         .modelContainer(container)
 
-        Settings {
-            ShortReelSettingsView()
-                .environment(deviceManager)
-        }
-    }
-
-}
-
-private struct ShortReelSettingsView: View {
-    @Environment(DeviceManager.self) private var deviceManager
-
-    var body: some View {
-        @Bindable var manager = deviceManager
-        Form {
-            Section("Agent") {
-                Toggle("Show chain of thought", isOn: $manager.showChainOfThought)
-                Text("Stream model reasoning and intermediary steps in the Agent view. Off by default for faster, quieter runs.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Connect iPhone…") {
+                    NotificationCenter.default.post(name: .connectShortReelDevice, object: nil)
+                }
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 420)
-        .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+extension Notification.Name {
+    static let connectShortReelDevice = Notification.Name("ShortReel.ConnectDevice")
 }
 
 @MainActor

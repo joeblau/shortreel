@@ -2,20 +2,13 @@ import SwiftData
 import SwiftUI
 
 struct AddDeviceView: View {
-    let defaultPersona: Persona?
     @Environment(\.dismiss) private var dismiss
     @Environment(DeviceManager.self) private var deviceManager
-    @Query(sort: \Persona.createdAt) private var personas: [Persona]
+    @Query(sort: \Device.createdAt) private var saved: [Device]
     @State private var selection: String?
-    @State private var boundPersona: Persona?
     @State private var pairedDevice: Device?
     @State private var pin = ""
     @State private var setupTask: Task<Void, Never>?
-
-    init(defaultPersona: Persona?) {
-        self.defaultPersona = defaultPersona
-        _boundPersona = State(initialValue: defaultPersona)
-    }
 
     private var discovery: BluetoothDiscovery { deviceManager.discovery }
     private var selectedDevice: DiscoveredBluetoothDevice? {
@@ -29,7 +22,7 @@ struct AddDeviceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Connect a Device").font(.title2.bold())
+                Text("Connect an iPhone").font(.title2.bold())
                 Spacer()
                 if discovery.isScanning { ProgressView().controlSize(.small) }
                 Button(discovery.isScanning ? "Stop Scan" : "Scan Again") {
@@ -47,6 +40,30 @@ struct AddDeviceView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(saved.filter { $0.isLive && $0.transport == .bluetoothHID }) { device in
+                let screen = deviceManager.screenCapture(for: device)
+                HStack {
+                    Text(device.name)
+                    Spacer()
+                    if !device.isConnected {
+                        Button("Connect Bluetooth") { deviceManager.connect(device) }
+                    }
+                    Menu("USB screen") {
+                        Button("Allow screen access and refresh") {
+                            Task {
+                                _ = await screen.requestCameraAuthorization()
+                                await deviceManager.refreshDeviceScreens()
+                            }
+                        }
+                        ForEach(screen.sources) { source in
+                            Button(source.name) {
+                                Task { try? await deviceManager.connectScreen(for: device, sourceID: source.id) }
+                            }
+                        }
+                    }
+                }
+            }
 
             List(selection: $selection) {
                 if !deviceManager.phoneSetup.phones.isEmpty {
@@ -83,14 +100,6 @@ struct AddDeviceView: View {
             }
             .listStyle(.inset)
             .disabled(discovery.pairingAddress != nil || pairedDevice != nil || isPreparing)
-
-            Picker("Bind to persona", selection: $boundPersona) {
-                Text("None").tag(nil as Persona?)
-                ForEach(personas.filter(\.isLive), id: \.persistentModelID) { persona in
-                    Text(persona.label).tag(persona as Persona?)
-                }
-            }
-            .disabled(discovery.pairingAddress != nil || pairedDevice != nil)
 
             if let code = discovery.displayedPasskey {
                 Text("Enter \(code) on your phone.").font(.title3.monospacedDigit())
@@ -132,9 +141,9 @@ struct AddDeviceView: View {
                 } else if pairedDevice == nil {
                     Button(selectedPhone != nil ? "Enable Control" : (selectedDevice?.isPaired == true ? "Connect" : "Pair & Connect")) {
                         if let selectedPhone {
-                            setupTask = deviceManager.connectUSBPhone(selectedPhone, to: boundPersona) { pairedDevice = $0 }
+                            setupTask = deviceManager.connectUSBPhone(selectedPhone, to: nil) { pairedDevice = $0 }
                         } else if let selectedDevice {
-                            deviceManager.pair(selectedDevice, to: boundPersona) { pairedDevice = $0 }
+                            deviceManager.pair(selectedDevice, to: nil) { pairedDevice = $0 }
                         }
                     }
                     .keyboardShortcut(.defaultAction)

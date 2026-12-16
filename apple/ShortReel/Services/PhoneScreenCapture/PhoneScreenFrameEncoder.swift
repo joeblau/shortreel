@@ -11,6 +11,13 @@ struct PhoneScreenPreview: Sendable {
     // Computed once on the capture queue only while an Agent is active.
     var pixels: [UInt8]?
 
+    func continuesPlayer(_ frame: PhoneScreenFrame, now: Date = Date()) -> Bool {
+        guard sourceID == frame.sourceID, capturedAt >= frame.capturedAt,
+              (-0.1...1.5).contains(now.timeIntervalSince(capturedAt)),
+              (-0.1...1.5).contains(now.timeIntervalSince(frame.capturedAt)) else { return false }
+        return PhoneInteractionIndex.playerContinues(frame.cgImage, cgImage)
+    }
+
     func encoded() -> PhoneScreenFrame? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }

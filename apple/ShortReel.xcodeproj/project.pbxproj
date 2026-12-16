@@ -76,12 +76,17 @@
 		A20AB44578E1D54775D37BDD /* DeviceRunJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EAC38C0F9E72B3877C53C65 /* DeviceRunJournal.swift */; };
 		A3E995CDDCF1F8254D03B420 /* LocalUITarsServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBED7F5324F4FDC26FA1E0F8 /* LocalUITarsServer.swift */; };
 		A7FAD700237DC53E32252E0E /* DeviceGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEDBE3E92D900F0A970377D9 /* DeviceGalleryView.swift */; };
+		CB25072618EB9546DD53B0C0 /* PhonePreviewInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80B603B7D2DAC9B2E21534A /* PhonePreviewInput.swift */; };
 		A87595764A28F1B87DE1323E /* SocialLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF197E500257D5081B014D9A /* SocialLink.swift */; };
 		AC1A7B6F044BB026C4BF0B90 /* PhoneVisionClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 399A52CD1FE15865901DB711 /* PhoneVisionClient.swift */; };
 		B47989288B7C62003867E8EF /* PersistentModel+Live.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99E5A136D8AC113ADBCC2BE5 /* PersistentModel+Live.swift */; };
 		B4DC8DAF3D46F5C3D8EAFD95 /* CodexPhoneStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 272F8EB83D2E3A2B8D01F8A3 /* CodexPhoneStream.swift */; };
 		B55EF687A66D7DDC4466C87C /* DeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2317D5A658EBB9BE247789F /* DeviceManager.swift */; };
+		B55555555555555555555550 /* AndroidUSB.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55555555555555555555551 /* AndroidUSB.swift */; };
 		B6111B27AC08051B1D49413A /* PhoneWatchChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BAB6C3EADEF75E78F6F4798 /* PhoneWatchChecks.swift */; };
+		B9D5BB1F72244781B7F1A48F /* PhoneViewingRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36BDA3F9E38B4AC980D5136F /* PhoneViewingRun.swift */; };
+		708C78B623474914A3000001 /* PhoneInteractionIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 708C78B623474914A3000002 /* PhoneInteractionIndex.swift */; };
+		EE7BAAC9192B344F3A000001 /* SocialActionLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE7BAAC9192B344F3A000002 /* SocialActionLibrary.swift */; };
 		B7FA44DE4A0BB6C1C79D69B7 /* PhoneScreenSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 443618430E058A41E7CD3709 /* PhoneScreenSource.swift */; };
 		BB29C5B2E5F0DE475475D9CA /* UITarsActionDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0356F3AE9ED9B41A09ABB0F0 /* UITarsActionDecoder.swift */; };
 		BC80B11728EF18030D492B6E /* SemanticIfPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3876A1D246A6C037034188A /* SemanticIfPrompt.swift */; };
@@ -191,6 +196,9 @@
 		9AECAEEC93E421CF3D1B4E50 /* HomeScreenRemovalGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreenRemovalGuard.swift; sourceTree = "<group>"; };
 		9B49AE5A0B00F4C00465A39F /* PhoneRunnerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRunnerProtocol.swift; sourceTree = "<group>"; };
 		9BAB6C3EADEF75E78F6F4798 /* PhoneWatchChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchChecks.swift; sourceTree = "<group>"; };
+		36BDA3F9E38B4AC980D5136F /* PhoneViewingRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneViewingRun.swift; sourceTree = "<group>"; };
+		708C78B623474914A3000002 /* PhoneInteractionIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInteractionIndex.swift; sourceTree = "<group>"; };
+		EE7BAAC9192B344F3A000002 /* SocialActionLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialActionLibrary.swift; sourceTree = "<group>"; };
 		9CA70D82245585A3B68D8F2A /* HIDControlSession.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HIDControlSession.m; sourceTree = "<group>"; };
 		9CE65DBA70C8DF036D5D3321 /* CoreMediaIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMediaIO.framework; path = System/Library/Frameworks/CoreMediaIO.framework; sourceTree = SDKROOT; };
 		9EC3AD27C56EE36B44C0FD22 /* Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Device.swift; sourceTree = "<group>"; };
@@ -220,6 +228,7 @@
 		CB3BD60B05A649DD18352F50 /* PhoneScreenFrameEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneScreenFrameEncoder.swift; sourceTree = "<group>"; };
 		D0FE8C18818502D98CE3F596 /* PhoneNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNavigation.swift; sourceTree = "<group>"; };
 		D2317D5A658EBB9BE247789F /* DeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceManager.swift; sourceTree = "<group>"; };
+		B55555555555555555555551 /* AndroidUSB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidUSB.swift; sourceTree = "<group>"; };
 		D25D749D67872B97EC64FA45 /* PhoneInteractionDecision.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInteractionDecision.swift; sourceTree = "<group>"; };
 		D3D6ECC8FEBC92DAF8C1ED91 /* DevicePromptVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePromptVerifier.swift; sourceTree = "<group>"; };
 		D5D8A23DB6CFB010D64D5E8E /* PhoneSpeechInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSpeechInput.swift; sourceTree = "<group>"; };
@@ -227,6 +236,7 @@
 		D786512C10AF9B1CD42FE18F /* DeviceControlling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceControlling.swift; sourceTree = "<group>"; };
 		DC240D89D8AA4B7D311E8776 /* USBPhoneBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = USBPhoneBridge.m; sourceTree = "<group>"; };
 		DEDBE3E92D900F0A970377D9 /* DeviceGalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceGalleryView.swift; sourceTree = "<group>"; };
+		C80B603B7D2DAC9B2E21534A /* PhonePreviewInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePreviewInput.swift; sourceTree = "<group>"; };
 		DF197E500257D5081B014D9A /* SocialLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialLink.swift; sourceTree = "<group>"; };
 		E0CCA5C369941AF0F516B219 /* RunnerAccessibility.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = RunnerAccessibility.m; sourceTree = "<group>"; };
 		E144B3427256B20055F97CA0 /* PhonePlaybackTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePlaybackTracker.swift; sourceTree = "<group>"; };
@@ -274,6 +284,7 @@
 				D786512C10AF9B1CD42FE18F /* DeviceControlling.swift */,
 				C0CCE706AB92F64CA0B3C31B /* DeviceHost.swift */,
 				D2317D5A658EBB9BE247789F /* DeviceManager.swift */,
+				B55555555555555555555551 /* AndroidUSB.swift */,
 				09CE42F6446A9900386EED70 /* PersonalityGenerator.swift */,
 				0F72ED0B08B7E9D51CBB7242 /* SimulatedDeviceController.swift */,
 				78E9B0DFCB355E2CFEE12727 /* WarmUpAgent.swift */,
@@ -435,6 +446,9 @@
 				C4C4C867582A66B1699096BD /* PhoneVisionTypes.swift */,
 				70CD7A63765E5B1F9E02A0C3 /* PhoneVisualRunner.swift */,
 				9BAB6C3EADEF75E78F6F4798 /* PhoneWatchChecks.swift */,
+				36BDA3F9E38B4AC980D5136F /* PhoneViewingRun.swift */,
+				708C78B623474914A3000002 /* PhoneInteractionIndex.swift */,
+				EE7BAAC9192B344F3A000002 /* SocialActionLibrary.swift */,
 				0356F3AE9ED9B41A09ABB0F0 /* UITarsActionDecoder.swift */,
 				10541CA6BA27250DC0FE75BD /* UITarsPhonePlanner.swift */,
 				97C36C7E725C9CC83D4E592F /* UITarsScreenVerification.swift */,
@@ -506,6 +520,7 @@
 				2D748206D2366B27A440EAD2 /* AddDeviceView.swift */,
 				E5E9AA251BD0C01F7006B100 /* ContentView.swift */,
 				DEDBE3E92D900F0A970377D9 /* DeviceGalleryView.swift */,
+				C80B603B7D2DAC9B2E21534A /* PhonePreviewInput.swift */,
 				B27CEE80EA70FFB83D8C4E2A /* DevicePromptView.swift */,
 				EA9465A252DF3A8045176580 /* DeviceRunQueueView.swift */,
 				1A48F8C570BC14C7395B7D49 /* DeviceSettingsView.swift */,
@@ -647,8 +662,10 @@
 				023D0467C06E828AA12C6E0A /* Device.swift in Sources */,
 				07E8623C76203FB94EC79C2B /* DeviceControlling.swift in Sources */,
 				A7FAD700237DC53E32252E0E /* DeviceGalleryView.swift in Sources */,
+				CB25072618EB9546DD53B0C0 /* PhonePreviewInput.swift in Sources */,
 				4C747511A72F5F35C9388C4A /* DeviceHost.swift in Sources */,
 				B55EF687A66D7DDC4466C87C /* DeviceManager.swift in Sources */,
+				B55555555555555555555550 /* AndroidUSB.swift in Sources */,
 				1A94298EB7AD49F6C98F65AF /* DevicePromptExecutor.swift in Sources */,
 				8AC0AEE27C12E457FDD650C6 /* DevicePromptPlan.swift in Sources */,
 				D77FEF162580FAFF23319D98 /* DevicePromptPlanner.swift in Sources */,
@@ -699,6 +716,9 @@
 				4C1F0730AE4E3FF2DEC47881 /* PhoneVisionTypes.swift in Sources */,
 				7E84B828201884A72EF4515A /* PhoneVisualRunner.swift in Sources */,
 				B6111B27AC08051B1D49413A /* PhoneWatchChecks.swift in Sources */,
+				B9D5BB1F72244781B7F1A48F /* PhoneViewingRun.swift in Sources */,
+				708C78B623474914A3000001 /* PhoneInteractionIndex.swift in Sources */,
+				EE7BAAC9192B344F3A000001 /* SocialActionLibrary.swift in Sources */,
 				6E448BC9A4BA1AFD2F14F127 /* RunnerClient.swift in Sources */,
 				205D6A2126B2D1CD3FDAB54C /* RunnerCoordinator.swift in Sources */,
 				8767A12EE5A78137E4C841EA /* RunnerDeviceHost.swift in Sources */,

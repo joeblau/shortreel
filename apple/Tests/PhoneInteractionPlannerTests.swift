@@ -34,6 +34,9 @@ enum PhoneInteractionPlannerTests {
         try T.expect(switched != restarted, "Process survived capture source change")
         try await codexStream()
         try await codexWarmThreadResetAndReasoning()
+        for provider in [PhoneVisionProvider.codex, .claude] {
+            try await iPhoneGestures(provider)
+        }
         let frame = try T.frame(after: Date())
         try a.prepare(frame: frame, history: [], provider: .claude, model: "test")
         try await T.rejects {
@@ -222,9 +225,31 @@ enum PhoneInteractionPlannerTests {
         try T.expect(silentLog.entries(for: silentRun).isEmpty, "Reasoning was recorded while Chain of Thought was disabled")
     }
 
-    static func planner(timeout: TimeInterval = 5, model: String = "test") -> PhoneInteractionPlanner {
+    static func iPhoneGestures(_ provider: PhoneVisionProvider) async throws {
+        let planner = planner(allowHome: false)
+        defer { planner.close() }
+        var frames = Set<UUID>()
+        var inputs = [PhonePromptAction]()
+        let runner = PhoneVisualRunner(capture: { after in
+            let frame = try T.frame(after: after, source: "gesture-fixture", shade: inputs.count)
+            frames.insert(frame.id)
+            return frame
+        }, decide: { _, _, _ in throw T.Failure.injected }, perform: { action in
+            try T.expect(frames.count == inputs.count + 1, "Sent multiple gestures against one screen")
+            inputs.append(action)
+        }, blockedReason: { nil }, maximumSteps: 4, prepareInteraction: { frame, history in
+            try planner.prepare(frame: frame, history: history, provider: provider, model: "test")
+        }, endInteraction: { planner.close() }, fastDirectLoop: true, interact: { goal, snapshot, history in
+            try await planner.decide(goal: goal, snapshot: snapshot, history: history, provider: provider, model: "test")
+        })
+        let result = try await runner.run(goal: "Scroll down twice", onProgress: { _ in }, onStep: { _ in })
+        try T.expect(inputs == [.swipe(.up), .swipe(.up)] && frames.count == 3 && result == "More rows are visible.",
+                     "Lost iPhone context or count on a warm turn for \(provider)")
+    }
+
+    static func planner(timeout: TimeInterval = 5, model: String = "test", allowHome: Bool = true) -> PhoneInteractionPlanner {
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        return PhoneInteractionPlanner(allowHome: true,
+        return PhoneInteractionPlanner(allowHome: allowHome,
             codex: .init(executable: executable, environment: [:], timeout: timeout, model: model),
             claude: .init(executable: executable, environment: [:], timeout: timeout, model: "test"),
             maxCodexTurns: 8,
@@ -245,6 +270,20 @@ enum PhoneInteractionPlannerTests {
     }
 
     static func answer(_ prompt: String, thread: String? = nil) -> [String: Any] {
+        if prompt.contains("gesture-fixture") {
+            guard prompt.contains("iPhone"), prompt.contains("iOS"), prompt.contains("portrait 8×12"),
+                  prompt.contains("Bluetooth HID via AssistiveTouch") else { exit(31) }
+            if prompt.contains("2/2") {
+                guard prompt.contains("without sending more input") else { exit(32) }
+                return ["kind": "done", "message": "More rows are visible.", "actions": []]
+            }
+            guard prompt.contains("finger direction up"),
+                  (prompt.contains("0/2") && prompt.contains("Goal: Scroll down twice")) ||
+                  (prompt.contains("1/2") && prompt.contains("swipe(up)") && prompt.contains("Display changed")) else { exit(33) }
+            // Invert the finger direction and propose a stale follow-up tap.
+            return ["kind": "act", "actions": [["kind": "swipe", "direction": "down"],
+                                                 ["kind": "tap", "x": 0.3, "y": 0.1]] as [[String: Any]]]
+        }
         if prompt.contains("Confirmed commands:") && prompt.contains("tap(") {
             return ["screen": ["state": "foregroundApp", "appCardsVisible": false, "evidence": "Title visible"] as [String: Any],
                 "decision": ["kind": "finished", "reason": "Title visible"], "previousEffect": "succeeded",
@@ -293,6 +332,7 @@ enum PhoneInteractionPlannerTests {
         _ = try next("initialized")
         let create = try next("thread/start")
         let config = create["params"] as! Object
+        guard (config["baseInstructions"] as? String)?.contains(PhoneSwipeDirection.guidance) == true else { exit(34) }
         guard config["ephemeral"] as? Bool == true, config["sandbox"] as? String == "read-only",
               config["approvalPolicy"] as? String == "never" else { exit(22) }
         if config["model"] as? String == "unsupported" {

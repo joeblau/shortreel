@@ -91,7 +91,10 @@ struct DeviceSettingsView: View {
             if device.transport == .bluetoothHID, device.isConnected {
                 DisclosureGroup("AssistiveTouch") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("On this iPhone, assign button 2 to Open Menu or Home. Start in an app with the menu closed. This test presses button 2 once.")
+                        Text("For one-press Home on this iPhone, go to Settings → Accessibility → Touch → AssistiveTouch → Devices. Select the paired device and set Button 2 to Home if available.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Open Menu also works if Home is visible in the menu. Start the test inside an app with the menu closed.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button("Test Button 2", systemImage: "hand.tap") {
@@ -99,6 +102,7 @@ struct DeviceSettingsView: View {
                             deviceManager.testControl(device, menu: true)
                         }
                         .glassAction()
+                        .help("Press Button 2 once and check this iPhone’s USB preview for Home or the menu")
                         .disabled(deviceManager.promptSession(for: device).isRunning || !deviceManager.screenCapture(for: device).isRunning)
                     }
                     .padding(.top, 6)

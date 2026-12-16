@@ -38,7 +38,7 @@ final class USBPhoneSetup {
                 continuation.resume(returning: (snapshots.map(ConnectedUSBPhone.init), error?.localizedDescription))
             }
         }
-        phones = result.0
+        if result.1 == nil { phones = result.0 }
         errorMessage = result.1
     }
 

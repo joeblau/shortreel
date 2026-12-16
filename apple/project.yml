@@ -45,11 +45,13 @@ targets:
         CFBundleExecutable: $(EXECUTABLE_NAME)
         CFBundlePackageType: APPL
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.joeblau.shortreel.device-card
+            UTTypeConformsTo: [public.data]
         NSPrincipalClass: NSApplication
         NSBluetoothAlwaysUsageDescription: "ShortReel uses Bluetooth to expose an AssistiveTouch HID controller for paired iPhones."
-        NSCameraUsageDescription: "ShortReel reads the screen of your USB-connected iPhone so the agent can see the result of each action. macOS exposes this screen as a camera source."
-        NSMicrophoneUsageDescription: "Use the Mac microphone for voice instructions when you select the microphone button. macOS also requests microphone permission for the USB iPhone screen feed."
-        NSSpeechRecognitionUsageDescription: "Transcribe your voice instructions on this Mac to start or update a phone task."
+        NSCameraUsageDescription: "ShortReel reads the screen of your USB-connected iPhone to show its live preview. macOS exposes this screen as a camera source."
+        NSMicrophoneUsageDescription: "macOS requests microphone permission for the USB iPhone screen feed."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.joeblau.shortreel

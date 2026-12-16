@@ -8,6 +8,24 @@ struct PhoneScreenPhoneIdentity: Sendable, Equatable {
 }
 
 enum PhoneScreenAssociation {
+    /// Keep a known attachment visible if a locked phone temporarily omits its Bluetooth address.
+    static func attachedPhoneID(for identifier: String, phones: [PhoneScreenPhoneIdentity],
+                                previousID: String?) -> String? {
+        if let match = selectedPhone(bluetoothAddress: identifier, phones: phones) { return match.id }
+        guard let previousID else { return nil }
+        let matches = phones.filter { $0.id == previousID }
+        guard matches.count == 1, matches[0].bluetoothAddress == nil else { return nil }
+        return previousID
+    }
+
+    /// An interrupted preview can only reopen automatically if both original
+    /// identities are still unambiguous. Never infer a new binding from a name.
+    static func canRestore(_ sourceID: String, physicalID: String, for identifier: String,
+                           phones: [PhoneScreenPhoneIdentity], sources: [PhoneScreenSource]) -> Bool {
+        selectedPhone(bluetoothAddress: identifier, phones: phones)?.id == physicalID &&
+            matchingSource(bluetoothAddress: identifier, phones: phones, sources: sources) == sourceID
+    }
+
     // A card's saved name can predate a rename or a swap of two phone names.
     // Resolve only by hardware identity. Never move a pairing to follow a name.
     static func trustedName(for identifier: String, phones: [PhoneScreenPhoneIdentity]) -> String? {

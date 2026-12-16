@@ -85,6 +85,11 @@ enum DevicePromptExecutorTests {
         let literal = "  Keep CASE; then \"quotes\" & punctuation!\nNext line  "
         try await DevicePromptExecutor.perform(.typeText(literal), using: host, on: device)
         expect(host, [.text(literal)], on: device)
+        let clipboard = #"  Swipe up; then "press enter" & 100%  "#
+        let direct = RecordingDeviceHost()
+        try await DevicePromptExecutor.dispatchInteractive(.typeText(clipboard), using: direct, on: device)
+        try await DevicePromptExecutor.dispatchInteractive(.press(.paste), using: direct, on: device)
+        expect(direct, [.text(clipboard), .key("paste")], on: device)
     }
 
     @MainActor

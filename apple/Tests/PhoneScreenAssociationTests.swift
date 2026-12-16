@@ -13,6 +13,11 @@ enum PhoneScreenAssociationTests {
     static func main() {
         renamedPhonesKeepTheirHardwareRoutes()
         let phone = identity()
+        precondition(PhoneScreenAssociation.attachedPhoneID(for: address, phones: [phone], previousID: nil) == phoneID)
+        let locked = PhoneScreenPhoneIdentity(id: phoneID, name: phone.name, bluetoothAddress: nil, trusted: false)
+        precondition(PhoneScreenAssociation.attachedPhoneID(for: address, phones: [locked], previousID: phoneID) == phoneID)
+        precondition(PhoneScreenAssociation.attachedPhoneID(for: address, phones: [], previousID: phoneID) == nil)
+        precondition(PhoneScreenAssociation.attachedPhoneID(for: otherAddress, phones: [phone], previousID: phoneID) == nil)
         let source = screen()
 
         expect([phone], [source], privacyID)
@@ -43,6 +48,18 @@ enum PhoneScreenAssociationTests {
         expect([phone, other], [physical, otherPhysical], "other-source", address: otherPhoneID)
         let sameName = identity(id: otherPhoneID, address: otherAddress)
         let ambiguous = [source, screen(id: secondPrivacyID)]
+        precondition(PhoneScreenAssociation.canRestore(privacyID, physicalID: phoneID, for: address,
+            phones: [other, phone], sources: [otherPhysical, source]))
+        for (phones, sources) in [
+            ([phone], [screen(id: secondPrivacyID)]),
+            ([identity(id: otherPhoneID)], [source]),
+            ([identity(trusted: false)], [source]),
+            ([phone, sameName], ambiguous),
+            ([phone, other], [otherPhysical])
+        ] {
+            precondition(!PhoneScreenAssociation.canRestore(privacyID, physicalID: phoneID, for: address,
+                phones: phones, sources: sources), "Restored an ambiguous or changed USB binding")
+        }
         precondition(!PhoneScreenAssociation.allowsSelection(privacyID, for: address, phones: [phone, sameName],
             sources: ambiguous, automatic: true), "Equal names must not auto-assign screens")
         precondition(PhoneScreenAssociation.allowsSelection(privacyID, for: address, phones: [phone, sameName],

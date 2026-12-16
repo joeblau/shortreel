@@ -16,6 +16,7 @@ final class PhoneVisualRunner {
         var unwatch: @MainActor () -> Void = {}
         var targetIsCurrent: @MainActor (PhoneScreenFrame, PhonePromptAction) -> Bool = { _, _ in true }
         var permitsMotion: @MainActor (PhoneScreenFrame, PhonePromptAction) -> Bool = { _, _ in false }
+        var playerIsCurrent: (@MainActor (PhoneScreenFrame) -> Bool)?
     }
 
     @MainActor private final class FrameWatch {
@@ -1229,12 +1230,10 @@ final class PhoneVisualRunner {
         let route = control?.route()
         guard control == nil || route != nil else { throw PhoneVisionError.sourceChanged }
         var navigation: PhoneNavigation?
+        var viewing = PhoneViewingRun(goal: goal, persona: persona)
         if let route, let intent = PhoneNavigation.Intent(goal) {
             navigation = PhoneNavigation(intent: intent, route: route)
         }
-        // Keep speech cleanup across direct follow-up turns and retries, but
-        // never replace a multi-part objective or a later steering instruction.
-        let directGoal = navigation?.intent.resumeTask == false ? navigation?.intent.destination.goal ?? goal : goal
         // In fast direct mode, accept a live preview captured within the last 250ms immediately on turn 1.
         var after = fastDirectLoop ? Date().addingTimeInterval(-0.25) : Date()
         control?.setActive(true)
@@ -1295,6 +1294,8 @@ final class PhoneVisualRunner {
         var uncertain = 0
         var invalidations = 0
         var retriedDecision = false
+        var advanceVetoes = 0
+        var staleReplies = 0
         var previousInput: InputFingerprint?
         var previousPixels: [UInt8]?
         var repeatedInputs = 0
@@ -1303,16 +1304,26 @@ final class PhoneVisualRunner {
             try onTransactionCheckpoint(.init(phase: "interactive", state: "observe", branch: nil,
                 status: status, input: input, visits: ["observe": number]))
         }
-        // Reserve one final observation so the last allowed input can still be verified.
-        for number in 1...(maximumSteps + 1) {
+        // Timer starts and confirmations don't spend the input budget. Bound
+        // both kinds of turn and reserve one final observation after input.
+        let viewingBudget = viewing == nil ? 0 : 2 * maximumSteps
+        var viewingTurns = 0
+        turnLoop: for turn in 1...(maximumSteps + viewingBudget + 1) {
+            let number = turn - viewingTurns
+            guard number <= maximumSteps + 1 else { throw PhoneVisionError.limitReached }
             try checkAvailability(deadline: deadline)
             if let activeGoal, activeGoal != currentGoal {
                 currentGoal = activeGoal
                 navigation = nil
+                // Never carry a pending timer or a prior persona search into a revised objective.
+                viewing = PhoneViewingRun(goal: activeGoal.components(separatedBy: "\nUpdated instruction: ").last ?? activeGoal,
+                                          persona: persona)
                 if fastDirectLoop, let finishInteraction { finishInteraction() }
                 else { endInteraction() }
                 invalidations = 0
                 retriedDecision = false
+                advanceVetoes = 0
+                staleReplies = 0
                 after = Date()
                 if !fastDirectLoop { onProgress("Checking the updated objective…") }
             }
@@ -1323,19 +1334,10 @@ final class PhoneVisualRunner {
             }
             if pending == nil { try checkpoint(.observing, number: number) }
             let captureStarted = Date()
-            let requestedAfter = after
-            let frame: PhoneScreenFrame
-            if let before = postInputFrame, let interactiveInput {
-                frame = try await beforeDeadline(deadline) {
-                    try await interactiveInput.captureAfterInput(requestedAfter, before)
-                }
-                postInputFrame = nil
-            } else {
-                frame = try await beforeDeadline(deadline) { [self] in try await capture(requestedAfter) }
-            }
-            try validate(frame: frame, after: after, sourceID: source, usedIDs: used)
+            let frame = try await interactiveFrame(after: after, settlingFrom: postInputFrame, source: source,
+                route: route, used: used, deadline: deadline)
+            postInputFrame = nil
             source = frame.sourceID
-            guard control?.route() == route, route == nil || frame.sourceID == route?.sourceID else { throw PhoneVisionError.sourceChanged }
             metrics.captureSeconds = (metrics.captureSeconds ?? 0) + Date().timeIntervalSince(captureStarted)
             used.insert(frame.id)
             if let index = pending, let before = history[index].beforeFrame {
@@ -1347,16 +1349,17 @@ final class PhoneVisualRunner {
             // Local navigation depends on exact geometry. Keep it under the live
             // scene watch even when general video turns use the direct loop.
             let watchingScene = !fastDirectLoop || navigation != nil
+            var watchingAdvance = false
             if watchingScene {
                 control?.watch(frame) { watch.invalidate() }
             }
             defer {
                 activeWatch = nil
-                if watchingScene { control?.unwatch() }
+                if watchingScene || watchingAdvance { control?.unwatch() }
             }
             guard turnGoal == activeGoal else { continue }
             var preparedFrame = false
-            if navigation == nil {
+            if navigation == nil && !fastDirectLoop {
                 try prepareInteraction?(frame, history)
                 preparedFrame = true
             }
@@ -1372,6 +1375,12 @@ final class PhoneVisualRunner {
             try checkAvailability(deadline: deadline)
             guard snapshot.frame == frame, snapshot.frame.sourceID == frame.sourceID else { throw PhoneVisionError.staleFrame }
             snapshot.persona = persona
+            if navigation == nil {
+                snapshot.viewingContext = viewing?.context
+                if retriedDecision, let context = snapshot.viewingContext {
+                    snapshot.viewingContext = context + "\nThe previous format was invalid. For a playing clip use kind=view, actions=[], video={creator,caption,progress,relevant}. Use wait only for loading (0.25 to 3 seconds)."
+                }
+            }
             let prior = history
             let observed = snapshot
             metrics.evidenceSeconds = (metrics.evidenceSeconds ?? 0) + Date().timeIntervalSince(evidenceStarted)
@@ -1383,46 +1392,62 @@ final class PhoneVisualRunner {
                 metrics.localDecisions = (metrics.localDecisions ?? 0) + 1
                 result = candidate
             } else {
-                // In fast direct mode, if local OCR navigation didn't recognize the screen,
-                // hand the full objective straight to the vision model without extra prefix hops.
-                let instruction: String
-                if fastDirectLoop {
-                    instruction = turnGoal == goal ? directGoal : turnGoal
-                    navigation = nil
-                } else {
-                    instruction = navigation?.intent.destination.goal ?? turnGoal
-                }
+                // An unreadable frame doesn't relinquish the current navigation
+                // operation. The model grounds this turn, never a second button press.
+                let instruction = navigation?.intent.destination.goal ?? turnGoal
                 let modelStarted = Date()
                 do {
                     if watch.invalidated { throw ScreenChanged() }
-                    if !preparedFrame {
-                        try prepareInteraction?(frame, history)
-                        preparedFrame = true
-                    }
                     metrics.inspectionCalls += 1
                     defer { metrics.modelSeconds += Date().timeIntervalSince(modelStarted) }
-                    let proposed = try await beforeDeadline(deadline, watch: watch) {
-                        try await interact(instruction, observed, prior)
-                    }
-                    guard proposed.frameID == frame.id else { throw PhoneVisionError.staleFrame }
-                    _ = try proposed.decision.validated()
-                    if PhoneInteractionDecision.isScreenDescription(turnGoal), case .action = proposed.decision {
-                        throw PhoneVisionError.invalidDecision("A screen description cannot send input.")
-                    }
-                    if let navigation, !proposed.isDirect {
-                        guard let action = try await navigation.propose(observed, pending: outstanding, model: proposed) else {
-                            throw PhoneVisionError.invalidDecision("The screen could not be resolved for navigation.")
+                    if let navigation, navigation.intent.destination.isVideoStep, let inspect {
+                        let video = try await beforeDeadline(deadline, watch: watch) { try await inspect(frame) }
+                        guard let action = try await navigation.propose(observed, pending: outstanding,
+                                priorChecks: uncertain, inspection: video) else {
+                            throw PhoneVisionError.invalidDecision("The video could not be identified.")
                         }
                         result = action
                     } else {
-                        if proposed.isDirect { navigation = nil }
-                        result = proposed
+                        if !preparedFrame { try prepareInteraction?(frame, history) }
+                        let reply = try await beforeDeadline(deadline, watch: watch) {
+                            try await interact(instruction, observed, prior)
+                        }
+                        guard reply.frameID == frame.id else { throw PhoneVisionError.staleFrame }
+                        let proposed = try reply.forCurrentScreen(goal: turnGoal, history: prior)
+                        _ = try proposed.decision.validated()
+                        if PhoneInteractionDecision.isScreenDescription(turnGoal) || PhoneInteractionDecision.isNavigationQuestion(turnGoal),
+                           case .action = proposed.decision {
+                            throw PhoneVisionError.invalidDecision("A screen question cannot send input.")
+                        }
+                        if let navigation {
+                            guard let action = try await navigation.propose(observed, pending: outstanding,
+                                    priorChecks: uncertain, model: proposed) else {
+                                throw PhoneVisionError.invalidDecision("The screen could not be resolved for navigation.")
+                            }
+                            result = action
+                        } else {
+                            result = proposed
+                        }
                     }
+                } catch PhoneVisionError.staleFrame where fastDirectLoop && route != nil {
+                    // A late planner reply belongs to an old image. Discard its
+                    // pending context, retaining any input still awaiting verification.
+                    try checkAvailability(deadline: deadline)
+                    guard control?.route() == route else { throw PhoneVisionError.sourceChanged }
+                    guard staleReplies < 1 else { throw PhoneVisionError.staleFrame }
+                    staleReplies += 1
+                    metrics.staleDecisions = (metrics.staleDecisions ?? 0) + 1
+                    endInteraction()
+                    after = Date()
+                    continue
                 } catch PhoneVisionError.invalidDecision where fastDirectLoop {
                     // Only retry the planner, before dispatch. No input from a
                     // rejected reply can be sent or appended to the history.
                     try Task.checkCancellation()
                     guard !retriedDecision, number < maximumSteps else {
+                        if navigation == nil, let viewing {
+                            throw PhoneVisionError.invalidDecision("I couldn’t verify the player or its next action. \(viewing.progress)")
+                        }
                         throw PhoneVisionError.invalidDecision("I couldn’t identify a valid next action on this screen.")
                     }
                     retriedDecision = true
@@ -1446,7 +1471,9 @@ final class PhoneVisualRunner {
             guard activeGoal == turnGoal else { continue }
             try checkFrameAge(frame)
             guard result.frameID == frame.id else { throw PhoneVisionError.staleFrame }
-            let decision = try result.decision.validated()
+            staleReplies = 0
+            var decision = try result.decision.validated()
+            retriedDecision = false
             if let thought = result.thought, !thought.isEmpty {
                 onThought?(.reasoning, thought)
             }
@@ -1460,6 +1487,12 @@ final class PhoneVisualRunner {
                 guard control?.route() == route else { throw PhoneVisionError.sourceChanged }
                 guard activeGoal == turnGoal else { continue }
                 if case .action(let input, _) = decision, let control {
+                    if current, pending == nil, navigation?.intent.destination == .nextVideo,
+                       input == .swipe(.up), result.observation.video?.identity.isEmpty == false {
+                        // The capture service still requires stable controls and
+                        // uninterrupted playback on the original phone.
+                        _ = control.permitsMotion(frame, input)
+                    }
                     if !current, !watch.invalidated, case .tap = input, pending == nil,
                        result.observation.state == .foregroundApp {
                         current = control.permitsMotion(frame, input)
@@ -1480,9 +1513,10 @@ final class PhoneVisualRunner {
                 }
                 invalidations = 0
             }
-            try await navigation?.commit(result.observation.state, decision: decision)
+            try await navigation?.commit(result, snapshot: observed)
             guard activeGoal == turnGoal else { continue }
-            guard !watch.invalidated, control?.route() == route else { throw PhoneVisionError.staleFrame }
+            guard control?.route() == route else { throw PhoneVisionError.sourceChanged }
+            guard !watch.invalidated else { throw PhoneVisionError.staleFrame }
 
             var failedAction: PhonePromptAction?
             if result.isDirect {
@@ -1509,7 +1543,7 @@ final class PhoneVisualRunner {
                     if case .needsInput(let message) = decision { throw PhonePromptPlanningError.needsClarification(message) }
                     guard case .wait(let seconds, _) = decision, uncertain < 3 else {
                         if history[index].input == .press(.assistiveTouch) {
-                            throw PhonePromptPlanningError.needsClarification("The iPhone didn’t show Home or the AssistiveTouch menu after button 2.")
+                            throw PhonePromptPlanningError.needsClarification("I couldn’t verify Home or the menu. Check Button 2 under AssistiveTouch → Devices on this iPhone.")
                         }
                         throw PhonePromptPlanningError.needsClarification("The last action's effect is still uncertain. " + result.effectEvidence)
                     }
@@ -1544,7 +1578,83 @@ final class PhoneVisualRunner {
                 throw PhoneVisionError.invalidDecision("There is no pending input to verify.")
             }
 
+            let previousViewing = viewing
+            func recheckPlayer() throws {
+                // No gesture has started. Keep the elapsed timer, without
+                // crediting it twice or reporting a swipe to the next turn.
+                viewing = previousViewing
+                advanceVetoes += 1
+                metrics.staleDecisions = (metrics.staleDecisions ?? 0) + 1
+                guard advanceVetoes <= 2 else {
+                    throw PhoneVisionError.unavailable("I couldn’t confirm the same video was still open. I stopped before swiping.")
+                }
+                after = Date()
+            }
+            var inputFrame = frame
+            if navigation == nil, let outcome = try viewing?.assess(result, frame: frame) {
+                switch outcome {
+                case .proceed: break
+                case .observeAgain:
+                    if let viewing, viewing.count != previousViewing?.count {
+                        viewingTurns += 1
+                        onProgress(viewing.progress)
+                    }
+                    after = Date()
+                    continue
+                case .advance(let action):
+                    // The confirmation itself grounds the next gesture. Check a live
+                    // frame for intervening navigation before using the normal HID path.
+                    if let control {
+                        let live = try await interactiveFrame(after: Date(), settlingFrom: nil, source: source,
+                            route: route, used: used, deadline: deadline)
+                        used.insert(live.id)
+                        guard activeGoal == turnGoal else { continue }
+                        let current = try await playerStillVisible(result, from: frame, on: live, deadline: deadline)
+                        guard control.route() == route else { throw PhoneVisionError.sourceChanged }
+                        guard activeGoal == turnGoal else { continue }
+                        guard current else {
+                            try recheckPlayer()
+                            continue
+                        }
+                        inputFrame = live
+                        watchingAdvance = true
+                        if control.playerIsCurrent == nil {
+                            control.watch(live) { watch.invalidate() }
+                            _ = control.permitsMotion(live, action)
+                        }
+                    }
+                    metrics.localDecisions = (metrics.localDecisions ?? 0) + 1
+                    decision = .action(action, reason: "Swipe up once to the next video.")
+                    onProgress(result.unrelatedClip ? "Skipping an unrelated video…" : "Moving to the next video…")
+                case .watch(let seconds):
+                    guard let viewing else { throw PhoneVisionError.invalidDecision("Missing viewing objective.") }
+                    viewingTurns += 1
+                    let remaining = ContinuousClock.now.duration(to: deadline)
+                    guard remaining > .seconds(seconds) else {
+                        throw PhoneVisionError.unavailable("Not enough time left for another viewing interval. \(viewing.progress)")
+                    }
+                    onProgress("Watching video \(viewing.count + 1) for \(seconds.formatted())s…")
+                    // Keep the input channel idle. A changing movie is expected.
+                    // Cancellation and steering still interrupt this timer, and
+                    // the next observation must be newer than its completion.
+                    if watchingScene { control?.unwatch() }
+                    do {
+                        try await beforeDeadline(deadline, watch: watch) { [self] in
+                            let end = ContinuousClock.now + .seconds(seconds)
+                            while ContinuousClock.now < end {
+                                try checkAvailability(deadline: deadline)
+                                guard control?.route() == route else { throw PhoneVisionError.sourceChanged }
+                                try await Task.sleep(until: min(end, .now + .seconds(1)), clock: .continuous)
+                            }
+                        }
+                    } catch is ScreenChanged { /* Apply the updated instruction on a new frame. */ }
+                    after = Date()
+                    continue
+                }
+            }
             switch decision {
+            case .view:
+                throw PhoneVisionError.invalidDecision("Timed viewing requires a video viewing objective.")
             case .finished(let message):
                 guard failedAction == nil, lastFailure == nil else { throw PhoneVisionError.invalidDecision("A failed action cannot establish completion.") }
                 if navigation?.intent.resumeTask == true {
@@ -1555,6 +1665,11 @@ final class PhoneVisualRunner {
                     }
                     after = Date()
                     continue
+                }
+                if !PhoneInteractionDecision.isNavigationQuestion(turnGoal),
+                   !PhoneInteractionDecision.isScreenDescription(turnGoal),
+                   PhoneViewingRun.reportsIncomplete(message) {
+                    throw PhoneVisionError.unavailable(message)
                 }
                 try checkpoint(.completed, number: number)
                 finishedCleanly = true
@@ -1589,13 +1704,19 @@ final class PhoneVisualRunner {
                     }
                 }
                 let batch = result.actions.isEmpty ? [primaryAction] : result.actions
+                let dispatchFrame = inputFrame
+                let verifyTarget = watchingScene || watchingAdvance
+                let advance = watchingAdvance
+                guard !advance || batch == [.swipe(.up)] else {
+                    throw PhoneVisionError.invalidDecision("A video advance requires a single upward swipe.")
+                }
                 let batchFingerprint: InputFingerprint = batch.count == 1 ? .action(batch[0]) : .batch(batch)
-                try checkRepeatedInput(batchFingerprint, pixels: PhoneScreenComparison.screenFingerprint(frame.cgImage),
-                    previousInput: &previousInput, previousPixels: &previousPixels, repeatedInputs: &repeatedInputs,
+                var nextInput = previousInput, nextPixels = previousPixels, nextRepeated = repeatedInputs
+                try checkRepeatedInput(batchFingerprint, pixels: PhoneScreenComparison.screenFingerprint(dispatchFrame.cgImage),
+                    previousInput: &nextInput, previousPixels: &nextPixels, repeatedInputs: &nextRepeated,
                     limit: result.isDirect ? 5 : 3)
                 let dispatch = interactiveInput?.perform ?? perform
                 let controller = control
-                if metrics.firstInputSeconds == nil { metrics.firstInputSeconds = Date().timeIntervalSince(started) }
                 let startedInput = Date()
                 for (batchIndex, action) in batch.enumerated() {
                     if batchIndex > 0 {
@@ -1605,38 +1726,56 @@ final class PhoneVisualRunner {
                         }
                     }
                     try checkAvailability(deadline: deadline)
-                    if batchIndex == 0 { try checkFrameAge(frame) }
+                    if batchIndex == 0 { try checkFrameAge(dispatchFrame) }
                     var step = PhoneVisionStep(id: UUID(), number: history.count + 1, action: description(of: action),
-                        detail: reason, capturedAt: frame.capturedAt, input: action,
-                        beforeFrame: batchIndex == 0 ? frame : nil,
+                        detail: reason, capturedAt: dispatchFrame.capturedAt, input: action,
+                        beforeFrame: batchIndex == 0 ? dispatchFrame : nil,
                         pageState: result.observation.state.rawValue,
-                        decisionSource: candidate != nil ? "Local navigation" : "Agent")
+                        decisionSource: candidate != nil || watchingAdvance ? "Local navigation" : "Agent")
                     step.expectedChange = result.expectedChange.isEmpty ? nil : result.expectedChange
                     step.progressNote = result.observation.evidence
-                    history.append(step)
-                    pending = history.count - 1
-                    onThought?(.action, step.action)
-                    onActiveInput?(action)
                     if !fastDirectLoop { onStep(step) }
                     if batchIndex == 0 {
                         try checkpoint(.dispatching, number: number, input: action.modelInputDescription)
                     }
                     dispatchStarting = true
-                    try await beforeDeadline(deadline) { [self] in
-                        guard controller?.route() == route, !watch.invalidated,
-                              (!watchingScene || batchIndex > 0 || controller?.targetIsCurrent(frame, action) != false) else {
+                    let actionDescription = step.action
+                    let sent = try await beforeDeadline(deadline) { [self] in
+                        guard controller?.route() == route else { throw PhoneVisionError.sourceChanged }
+                        guard activeGoal == turnGoal else { throw PhoneVisionError.staleFrame }
+                        if advance, let playerIsCurrent = controller?.playerIsCurrent {
+                            guard !watch.invalidated, playerIsCurrent(dispatchFrame) else { return false }
+                        } else if watch.invalidated || (verifyTarget && batchIndex == 0 &&
+                            controller?.targetIsCurrent(dispatchFrame, action) == false) {
+                            if advance { return false }
                             throw PhoneVisionError.staleFrame
                         }
-                        if watchingScene { controller?.unwatch() }
+                        if verifyTarget { controller?.unwatch() }
+                        onThought?(.action, actionDescription)
+                        onActiveInput?(action)
                         dispatchStarting = false
                         try await dispatch(action)
+                        return true
                     }
+                    // A thrown dispatch may have reached the phone. Only an
+                    // explicit pre-dispatch veto above is safe to re-observe.
+                    guard sent else {
+                        dispatchStarting = false
+                        try recheckPlayer()
+                        continue turnLoop
+                    }
+                    if metrics.firstInputSeconds == nil { metrics.firstInputSeconds = startedInput.timeIntervalSince(started) }
+                    history.append(step)
+                    pending = history.count - 1
+                    advanceVetoes = 0
+                    if navigation == nil { viewing?.sent(action, surface: result.contentSurface) }
                     metrics.inputCount = (metrics.inputCount ?? 0) + 1
                 }
+                (previousInput, previousPixels, repeatedInputs) = (nextInput, nextPixels, nextRepeated)
                 onActiveInput?(nil)
                 dispatchedAt = startedInput
                 metrics.dispatchSeconds = (metrics.dispatchSeconds ?? 0) + Date().timeIntervalSince(startedInput)
-                postInputFrame = frame
+                postInputFrame = dispatchFrame
                 // The capture must be newer than completion of input, including HID typing.
                 after = Date()
                 try checkpoint(.verifying, number: number, input: batch.last?.modelInputDescription)
@@ -1650,6 +1789,54 @@ final class PhoneVisualRunner {
             after = Date()
         }
         throw PhoneVisionError.limitReached
+    }
+
+    /// Re-request only the observation. In particular, an overdue post-input
+    /// frame must never lead to a second HID dispatch. Retain the settling
+    /// reference, deadline and original USB/Bluetooth binding across retries.
+    private func interactiveFrame(after: Date, settlingFrom before: PhoneScreenFrame?, source: String?,
+                                  route: PhoneControlRoute?, used: Set<UUID>,
+                                  deadline: ContinuousClock.Instant) async throws -> PhoneScreenFrame {
+        var barrier = after
+        var retries = 0
+        while true {
+            try checkAvailability(deadline: deadline)
+            guard control?.route() == route else { throw PhoneVisionError.sourceChanged }
+            let requestedAfter = barrier
+            do {
+                let frame = try await beforeDeadline(deadline) { [self] in
+                    if let before, let interactiveInput {
+                        return try await interactiveInput.captureAfterInput(requestedAfter, before)
+                    }
+                    return try await capture(requestedAfter)
+                }
+                guard control?.route() == route, route == nil || frame.sourceID == route?.sourceID,
+                      source == nil || frame.sourceID == source else { throw PhoneVisionError.sourceChanged }
+                try validate(frame: frame, after: requestedAfter, sourceID: source, usedIDs: used)
+                return frame
+            } catch PhoneVisionError.staleFrame where route != nil && retries < 2 {
+                // Discard duplicate or pre-barrier frames, even if pixels match.
+            } catch PhoneScreenCaptureError.frameTimedOut where route != nil && retries == 0 {
+                // The capture service already waited for a full frame timeout.
+            }
+            retries += 1
+            barrier = max(barrier, Date())
+        }
+    }
+
+    private func playerStillVisible(_ result: PhoneInteractionDecision, from confirmed: PhoneScreenFrame,
+                                    on live: PhoneScreenFrame, deadline: ContinuousClock.Instant) async throws -> Bool {
+        guard confirmed.pixelWidth == live.pixelWidth, confirmed.pixelHeight == live.pixelHeight,
+              case .view(_, let creator, let caption) = result.decision else { return false }
+        if PhoneInteractionIndex.playerContinues(confirmed.cgImage, live.cgImage) { return true }
+        // A scene cut is normal during playback. Check the stable, lower-left
+        // metadata on the live frame rather than trusting moving pixels.
+        guard let introspect else { return false }
+        let snapshot = try await beforeDeadline(deadline) { try await introspect(live) }
+        guard snapshot.frame.id == live.id, snapshot.frame.sourceID == live.sourceID else {
+            throw PhoneVisionError.staleFrame
+        }
+        return PhoneInteractionIndex.matchesMetadata(snapshot.text, creator: creator, caption: caption)
     }
 
     private static func interBatchGap(after previous: PhonePromptAction, before next: PhonePromptAction) -> Duration {

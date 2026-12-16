@@ -45,6 +45,36 @@ enum DeviceHostEvent: Sendable {
     case addressLearned(identifier: String, address: String)
 }
 
+/// Channel closure, peer loss and a failed connect can all report the same
+/// outage. Only an actual attempt consumes another slot in the retry budget.
+@MainActor
+final class DeviceReconnectScheduler {
+    private var attempts: [String: Int] = [:]
+    private var timers: [String: Task<Void, Never>] = [:]
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.sleep = sleep
+    }
+
+    func reset(_ id: String) {
+        timers.removeValue(forKey: id)?.cancel()
+        attempts[id] = nil
+    }
+
+    func schedule(_ id: String, retry: @escaping @MainActor () async -> Void) {
+        let attempt = attempts[id, default: 0]
+        guard timers[id] == nil, attempt < 5 else { return }
+        timers[id] = Task { [weak self, sleep] in
+            do { try await sleep(.seconds(1 << attempt)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            timers[id] = nil
+            attempts[id] = attempt + 1
+            await retry()
+        }
+    }
+}
+
 @MainActor
 protocol DeviceHost: AnyObject {
     var events: AsyncStream<DeviceHostEvent> { get }
