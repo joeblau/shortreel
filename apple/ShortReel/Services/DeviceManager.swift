@@ -963,6 +963,20 @@ final class DeviceManager {
         // Share discovery, never a capture session or first-frame barrier.
         await phoneSetup.refresh()
         refreshPhoneNames()
+        // Camera permission belongs to the Mac app. Ask once, before discovery,
+        // when a trusted, bound iPhone needs its first automatic preview.
+        let phones = screenPhoneIdentities
+        if let device = devices.first(where: {
+            !isScreenAutoConnectDisabled(for: $0) &&
+            PhoneScreenAssociation.selectedPhone(bluetoothAddress: $0.identifier, phones: phones) != nil
+        }) {
+            let screen = screenCapture(for: device)
+            if screen.authorizationStatus == .notDetermined {
+                _ = await screen.requestCameraAuthorization()
+                guard !Task.isCancelled else { return }
+                await phoneSetup.refresh()
+            }
+        }
         let inventory: [PhoneScreenSource]
         do {
             inventory = try await PhoneScreenCaptureService.discoverSources()

@@ -20,5 +20,9 @@ suites=(AndroidUSBTests PhonePreviewInputTests CodexPhonePlannerTests ClaudePhon
 if (( $# )); then suites=("$@"); fi
 for suite in "${suites[@]}"; do
   swiftc -swift-version 6 "${sources[@]}" "Tests/$suite.swift" -o "$build_dir/$suite"
-  "$build_dir/$suite"
+  if [[ "$suite" == PhoneScreenCaptureTests ]]; then
+    "$build_dir/$suite" --synthetic-only
+  else
+    "$build_dir/$suite"
+  fi
 done

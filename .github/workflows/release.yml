@@ -1,0 +1,107 @@
+name: Publish ShortReel
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to verify and publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'joeblau/shortreel'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      APPLE_TEAM_ID: K78G42H4U2
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release source and look for a locally signed draft
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision=$(git rev-parse "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$revision" origin/main
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          draft=$(gh api 'repos/{owner}/{repo}/releases' --paginate | jq -r --arg tag "$TAG" '.[] | select(.tag_name==$tag) | [.draft, .target_commitish] | @tsv')
+          if [[ -n "$draft" ]]; then
+            [[ "$draft" == "$(printf 'true\t%s' "$revision")" ]]
+            echo 'local=true' >> "$GITHUB_OUTPUT"
+          else
+            [[ "$revision" == "$(git rev-parse HEAD)" ]]
+          fi
+      - name: Download the signed draft
+        if: steps.source.outputs.local == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --pattern "ShortReel-$VERSION.zip*" --dir dist
+      - name: Build, sign and notarize on a hosted runner
+        if: steps.source.outputs.local != 'true'
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          SHORTREEL_OUTPUT: ${{ runner.temp }}/signed
+          NOTARY_PROFILE: shortreel-ci
+        run: |
+          set -euo pipefail
+          : "${MACOS_CERTIFICATE_BASE64:?Use apple/scripts/release.sh locally or configure signing secrets}"
+          : "${MACOS_CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}"
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          cert="$RUNNER_TEMP/signing.p12"
+          pass=$(openssl rand -hex 32)
+          trap 'rm -f "$cert"; security delete-keychain "$keychain" || true' EXIT
+          security create-keychain -p "$pass" "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          echo "$MACOS_CERTIFICATE_BASE64" | base64 -D > "$cert"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$cert"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" >/dev/null
+          xcrun notarytool store-credentials "$NOTARY_PROFILE" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD"
+          unset MACOS_CERTIFICATE_PASSWORD MACOS_CERTIFICATE_BASE64 APPLE_APP_SPECIFIC_PASSWORD APPLE_ID
+          apple/scripts/release.sh "$VERSION" build
+          apple/scripts/release.sh "$VERSION" notarize
+          apple/scripts/release.sh "$VERSION" package
+          mkdir dist
+          cp "$SHORTREEL_OUTPUT/ShortReel-$VERSION.zip"* dist/
+      - name: Validate the checksum, signing identity, Hardened Runtime and Gatekeeper
+        run: |
+          set -euo pipefail
+          cd dist
+          zip="ShortReel-$VERSION.zip"
+          [[ "$(shasum -a 256 "$zip")" == "$(cat "$zip.sha256")" ]]
+          ../apple/scripts/verify-release.sh "$zip" "$VERSION" "$APPLE_TEAM_ID"
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL: ${{ steps.source.outputs.local }}
+        run: |
+          set -euo pipefail
+          if [[ "$LOCAL" == true ]]; then
+            gh release edit "$TAG" --draft=false --verify-tag --latest
+          else
+            gh release create "$TAG" --verify-tag --title "ShortReel $VERSION" --generate-notes \
+              "dist/ShortReel-$VERSION.zip" "dist/ShortReel-$VERSION.zip.sha256"
+          fi

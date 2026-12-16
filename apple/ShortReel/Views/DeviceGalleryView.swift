@@ -226,7 +226,9 @@ private struct AppleRemoteCard: View {
         let frame = screen.latestFrame.flatMap {
             screen.isRunning && $0.sourceID == manager.verifiedScreens[device.identifier] ? $0 : nil
         }
-        let screenError = manager.screenConnectionErrors[device.identifier] ?? screen.errorMessage
+        let accessDenied = screen.authorizationStatus == .denied || screen.authorizationStatus == .restricted
+        let screenError = accessDenied ? PhoneScreenCaptureError.permissionDenied.localizedDescription
+            : manager.screenConnectionErrors[device.identifier] ?? screen.errorMessage
         RemoteCard(cardID: cardID, name: device.name, symbol: "iphone", frame: frame,
                    status: screenError != nil ? "Screen unavailable" : status(screen, frame: frame),
                    detail: screenError ?? manager.directInputErrors[device.identifier],
