@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <radialGradient id="touch" cx="0.5" cy="0.5" r="0.5">
+    <stop stop-color="#fffeff" stop-opacity="1"/>
+    <stop offset=".55" stop-color="#fff6ee" stop-opacity=".49"/>
+    <stop offset=".64" stop-color="#ffb2bb" stop-opacity=".56"/>
+    <stop offset=".82" stop-color="#ff4360" stop-opacity=".25"/>
+    <stop offset="1" stop-color="#ff4360" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<g transform="translate(388 446) scale(0.975)">
+ <circle r="113" fill="url(#touch)"/>
+ <circle r="76" fill="none" stroke="#ffe9ed" stroke-width="4.4" stroke-opacity=".84"/>
+</g>
+</svg>

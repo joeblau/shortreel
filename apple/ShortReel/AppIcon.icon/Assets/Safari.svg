@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#fff"/>
+  <stop offset=".46" stop-color="#f8fcff"/>
+  <stop offset="1" stop-color="#dce2eb"/>
+</linearGradient>
+<linearGradient id="ocean" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#19e8ff"/>
+  <stop offset=".46" stop-color="#049dff"/>
+  <stop offset="1" stop-color="#003dff"/>
+</linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#fff" stop-opacity=".92"/>
+  <stop offset=".21" stop-color="#fff" stop-opacity=".22"/>
+  <stop offset=".48" stop-color="#fff" stop-opacity=".04"/>
+  <stop offset=".82" stop-color="#50718a" stop-opacity=".23"/>
+  <stop offset="1" stop-color="#50718a" stop-opacity=".65"/>
+</linearGradient>
+<radialGradient id="dome" cx=".5" cy=".46" r=".61">
+  <stop offset=".52" stop-color="#50718a" stop-opacity="0"/>
+  <stop offset=".74" stop-color="#50718a" stop-opacity=".04"/>
+  <stop offset=".9" stop-color="#50718a" stop-opacity=".105"/>
+  <stop offset="1" stop-color="#50718a" stop-opacity=".34"/>
+</radialGradient>
+<linearGradient id="reflection" x1=".49" y1="0" x2=".51" y2="1">
+  <stop stop-color="#fff" stop-opacity=".33"/>
+  <stop offset=".28" stop-color="#fff" stop-opacity=".13"/>
+  <stop offset="1" stop-color="#fff" stop-opacity=".032"/>
+</linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#fff" stop-opacity="1"/>
+  <stop offset=".18" stop-color="#fff" stop-opacity=".15"/>
+  <stop offset=".57" stop-color="#fff" stop-opacity=".035"/>
+  <stop offset=".9" stop-color="#fff" stop-opacity=".25"/>
+  <stop offset="1" stop-color="#fff" stop-opacity=".71"/>
+</linearGradient>
+</defs>
+<g transform="translate(86 536) scale(1.005000)">
+<path fill="url(#body)" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<circle cx="200" cy="200" r="175" fill="url(#ocean)"/>
+<path d="M200 40L200 65 M233.27 43.5L228.07 67.95 M265.08 53.83L254.91 76.67 M294.05 70.56L279.35 90.78 M318.9 92.94L300.32 109.67 M338.56 120L316.91 132.5 M352.17 150.56L328.39 158.28 M359.12 183.28L334.26 185.89 M359.12 216.72L334.26 214.11 M352.17 249.44L328.39 241.72 M338.56 280L316.91 267.5 M318.9 307.06L300.32 290.33 M294.05 329.44L279.35 309.22 M265.08 346.17L254.91 323.33 M233.27 356.5L228.07 332.05 M200 360L200 335 M166.73 356.5L171.93 332.05 M134.92 346.17L145.09 323.33 M105.95 329.44L120.65 309.22 M81.1 307.06L99.68 290.33 M61.44 280L83.09 267.5 M47.83 249.44L71.61 241.72 M40.88 216.72L65.74 214.11 M40.88 183.28L65.74 185.89 M47.83 150.56L71.61 158.28 M61.44 120L83.09 132.5 M81.1 92.94L99.68 109.67 M105.95 70.56L120.65 90.78 M134.92 53.83L145.09 76.67 M166.73 43.5L171.93 67.95" stroke="#fff" stroke-width="4.8" stroke-linecap="round"/>
+<path d="M216.72 40.88L215.37 53.81 M249.44 47.83L245.43 60.19 M280 61.44L273.5 72.69 M307.06 81.1L298.36 90.76 M329.44 105.95L318.93 113.6 M346.17 134.92L334.29 140.21 M356.5 166.73L343.79 169.44 M360 200L347 200 M356.5 233.27L343.79 230.56 M346.17 265.08L334.29 259.79 M329.44 294.05L318.93 286.4 M307.06 318.9L298.36 309.24 M280 338.56L273.5 327.31 M249.44 352.17L245.43 339.81 M216.72 359.12L215.37 346.19 M183.28 359.12L184.63 346.19 M150.56 352.17L154.57 339.81 M120 338.56L126.5 327.31 M92.94 318.9L101.64 309.24 M70.56 294.05L81.07 286.4 M53.83 265.08L65.71 259.79 M43.5 233.27L56.21 230.56 M40 200L53 200 M43.5 166.73L56.21 169.44 M53.83 134.92L65.71 140.21 M70.56 105.95L81.07 113.6 M92.94 81.1L101.64 90.76 M120 61.44L126.5 72.69 M150.56 47.83L154.57 60.19 M183.28 40.88L184.63 53.81" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+<path fill="url(#dome)" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path transform="translate(4 4) scale(.98)" fill="none" stroke="url(#edge)" stroke-width="8" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path transform="translate(3 3) scale(.985)" fill="none" stroke="url(#rim)" stroke-width="3" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path fill="url(#reflection)" d="M10 147 C10 98 10 58 35 34 C60 9 98 9 144 9 H256 C302 9 339 9 365 34 C386 55 390 88 390 128 C304 128 113 156 10 210 Z"/>
+<path d="M17 84 C26 28 65 10 125 10 H267 C332 10 371 22 381 77 C361 20 328 14 266 14 H128 C69 14 34 27 17 84 Z" fill="#fff" opacity=".52"/>
+</g>
+</svg>

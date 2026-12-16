@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="porcelain" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset=".53" stop-color="#ffffff"/><stop offset="1" stop-color="#eaf2ff"/></linearGradient>
+<linearGradient id="relief" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".6" stop-color="#fff" stop-opacity=".6"/><stop offset="1" stop-color="#b4c1d4" stop-opacity=".9"/></linearGradient>
+</defs>
+<g transform="translate(536 536) scale(1.005000)">
+<g transform="translate(35 -9) scale(.918)">
+  <path transform="translate(0 6)" fill="#0a772a" opacity=".28" d="M200 62 C112 62 39 117 39 190 C39 230 62 266 107 293 C105 316 98 327 79 347 Q76 351 82 351 C118 347 155 333 173 316 Q180 318 200 318 C288 318 361 261 361 190 C361 119 288 62 200 62 Z"/>
+  <path fill="url(#porcelain)" stroke="url(#relief)" stroke-width="3" d="M200 62 C112 62 39 117 39 190 C39 230 62 266 107 293 C105 316 98 327 79 347 Q76 351 82 351 C118 347 155 333 173 316 Q180 318 200 318 C288 318 361 261 361 190 C361 119 288 62 200 62 Z"/>
+</g>
+</g>
+</svg>

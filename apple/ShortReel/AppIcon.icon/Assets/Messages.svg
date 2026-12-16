@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#6bff49"/>
+  <stop offset=".46" stop-color="#08e947"/>
+  <stop offset="1" stop-color="#00b833"/>
+</linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#d2ffdb" stop-opacity=".92"/>
+  <stop offset=".21" stop-color="#fff" stop-opacity=".22"/>
+  <stop offset=".48" stop-color="#fff" stop-opacity=".04"/>
+  <stop offset=".82" stop-color="#0a772a" stop-opacity=".23"/>
+  <stop offset="1" stop-color="#0a772a" stop-opacity=".65"/>
+</linearGradient>
+<radialGradient id="dome" cx=".5" cy=".46" r=".61">
+  <stop offset=".52" stop-color="#0a772a" stop-opacity="0"/>
+  <stop offset=".74" stop-color="#0a772a" stop-opacity=".04"/>
+  <stop offset=".9" stop-color="#0a772a" stop-opacity=".105"/>
+  <stop offset="1" stop-color="#0a772a" stop-opacity=".34"/>
+</radialGradient>
+<linearGradient id="reflection" x1=".49" y1="0" x2=".51" y2="1">
+  <stop stop-color="#fff" stop-opacity=".33"/>
+  <stop offset=".28" stop-color="#fff" stop-opacity=".13"/>
+  <stop offset="1" stop-color="#fff" stop-opacity=".032"/>
+</linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+  <stop stop-color="#fff" stop-opacity="1"/>
+  <stop offset=".18" stop-color="#fff" stop-opacity=".15"/>
+  <stop offset=".57" stop-color="#fff" stop-opacity=".035"/>
+  <stop offset=".9" stop-color="#d2ffdb" stop-opacity=".25"/>
+  <stop offset="1" stop-color="#d2ffdb" stop-opacity=".71"/>
+</linearGradient>
+</defs>
+<g transform="translate(536 536) scale(1.005000)">
+<path fill="url(#body)" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path fill="url(#dome)" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path transform="translate(4 4) scale(.98)" fill="none" stroke="url(#edge)" stroke-width="8" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path transform="translate(3 3) scale(.985)" fill="none" stroke="url(#rim)" stroke-width="3" d="M136 0 H264 C312 0 336 3 357 16 C369 23 377 31 384 43 C397 64 400 88 400 136 V264 C400 312 397 336 384 357 C377 369 369 377 357 384 C336 397 312 400 264 400 H136 C88 400 64 397 43 384 C31 377 23 369 16 357 C3 336 0 312 0 264 V136 C0 88 3 64 16 43 C23 31 31 23 43 16 C64 3 88 0 136 0 Z"/>
+<path fill="url(#reflection)" d="M10 147 C10 98 10 58 35 34 C60 9 98 9 144 9 H256 C302 9 339 9 365 34 C386 55 390 88 390 128 C304 128 113 156 10 210 Z"/>
+<path d="M17 84 C26 28 65 10 125 10 H267 C332 10 371 22 381 77 C361 20 328 14 266 14 H128 C69 14 34 27 17 84 Z" fill="#fff" opacity=".52"/>
+</g>
+</svg>

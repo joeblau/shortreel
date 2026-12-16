@@ -1,0 +1,129 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.255,0.395,0.635,1",
+      "srgb:0.012,0.031,0.095,1"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Tap",
+      "layers": [
+        {
+          "image-name": "Hand.png",
+          "name": "Ceramic hand",
+          "glass": false,
+          "position": {
+            "scale": 0.563,
+            "translation-in-points": [
+              62,
+              196
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.8
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Contact light and shadow",
+      "layers": [
+        {
+          "image-name": "Contact.svg",
+          "name": "Contact",
+          "glass": false
+        },
+        {
+          "image-name": "Shade.svg",
+          "name": "Shade",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Details",
+      "layers": [
+        {
+          "image-name": "Quavers.svg",
+          "name": "Quavers",
+          "glass": false
+        },
+        {
+          "image-name": "Needle.svg",
+          "name": "Needle",
+          "glass": false
+        },
+        {
+          "image-name": "Bubble.svg",
+          "name": "Bubble",
+          "glass": false
+        },
+        {
+          "image-name": "Rules.svg",
+          "name": "Rules",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.36
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Apps",
+      "layers": [
+        {
+          "image-name": "Music.svg",
+          "name": "Music",
+          "glass": true
+        },
+        {
+          "image-name": "Notes.svg",
+          "name": "Notes",
+          "glass": true
+        },
+        {
+          "image-name": "Safari.svg",
+          "name": "Safari",
+          "glass": true
+        },
+        {
+          "image-name": "Messages.svg",
+          "name": "Messages",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

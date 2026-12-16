@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="porcelain" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset=".53" stop-color="#ffffff"/><stop offset="1" stop-color="#eaf2ff"/></linearGradient>
+<linearGradient id="relief" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".6" stop-color="#fff" stop-opacity=".6"/><stop offset="1" stop-color="#b4c1d4" stop-opacity=".9"/></linearGradient>
+</defs>
+<g transform="translate(86 86) scale(1.005000)">
+<g transform="translate(-1 -7)">
+  <path transform="translate(0 6)" fill="#a0002a" opacity=".28" d="M310 62 C310 54 306 50 297 52 L157 80 Q142 83 142 98 V258 Q142 269 131 271 L106 276 C81 281 69 296 72 318 C75 339 95 352 119 347 C152 341 169 326 169 295 V155 Q169 148 176 147 L276 127 Q283 126 283 133 V228 Q283 240 272 242 L245 248 C221 253 209 269 212 289 C215 311 235 323 260 318 C293 312 310 297 310 267 Z"/>
+  <path fill="url(#porcelain)" stroke="url(#relief)" stroke-width="3" d="M310 62 C310 54 306 50 297 52 L157 80 Q142 83 142 98 V258 Q142 269 131 271 L106 276 C81 281 69 296 72 318 C75 339 95 352 119 347 C152 341 169 326 169 295 V155 Q169 148 176 147 L276 127 Q283 126 283 133 V228 Q283 240 272 242 L245 248 C221 253 209 269 212 289 C215 311 235 323 260 318 C293 312 310 297 310 267 Z"/>
+</g>
+</g>
+</svg>
